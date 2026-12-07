@@ -7,6 +7,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 from xml.etree import ElementTree
+from zipfile import BadZipFile
+
+if __package__:
+    from .hand_text import recover_hand_text
+    from .page_checks import SHORT_STAFF_OPTION, page_coverage, read_sheet
+else:
+    from hand_text import recover_hand_text
+    from page_checks import SHORT_STAFF_OPTION, page_coverage, read_sheet
 
 VERSION = "5.11.0"
 EXPORT_OPTIONS = [
@@ -17,10 +25,11 @@ EXPORT_OPTIONS = [
 
 
 class RecognitionError(Exception):
-    def __init__(self, code, message, engine_exit_code=None):
+    def __init__(self, code, message, engine_exit_code=None, **evidence):
         super().__init__(message)
         self.code = code
         self.engine_exit_code = engine_exit_code
+        self.evidence = evidence
 
 
 def run_engine(command, timeout, log):
@@ -35,14 +44,21 @@ def run_engine(command, timeout, log):
     return result.returncode
 
 
-def read_parts(path):
+def read_score(path):
     try:
         score = ElementTree.parse(path).getroot()
     except ElementTree.ParseError as exc:
         raise RecognitionError("INVALID_EXPORT", "Audiveris exported malformed XML.") from exc
     if score.tag != "score-partwise":
         raise RecognitionError("INVALID_EXPORT", "Expected score-partwise MusicXML.")
+    return score
 
+
+def read_parts(path):
+    return score_parts(read_score(path))
+
+
+def score_parts(score):
     parts = []
     has_pitch = False
     for part_index, part in enumerate(score.findall("part")):
@@ -69,6 +85,32 @@ def read_parts(path):
     return parts
 
 
+def transcribe(executable, image, export_dir, timeout, log_path, extra_options=()):
+    export_dir.mkdir()
+    with log_path.open("ab") as log:
+        exit_code = run_engine(
+            [executable, *EXPORT_OPTIONS, *extra_options, "-output", str(export_dir), "--", str(image)],
+            timeout, log,
+        )
+    if exit_code:
+        raise RecognitionError("RECOGNITION_FAILED", "Audiveris batch recognition failed.", exit_code)
+    exports = sorted(export_dir.rglob("*.xml"))
+    if not exports:
+        raise RecognitionError("NO_EXPORT", "Audiveris did not export any MusicXML.", exit_code)
+    if len(exports) != 1:
+        raise RecognitionError("MULTIPLE_EXPORTS", "Expected a single full-page MusicXML export.")
+    books = list(export_dir.rglob("*.omr"))
+    if len(books) != 1:
+        raise RecognitionError("OMR_GEOMETRY_UNAVAILABLE", "Audiveris did not save one OMR project.")
+    try:
+        sheet = read_sheet(books[0])
+    except (BadZipFile, KeyError, ElementTree.ParseError) as exc:
+        raise RecognitionError("OMR_GEOMETRY_UNAVAILABLE", "Cannot read the Audiveris sheet.") from exc
+    if sheet.find("scale/interline[@main]") is None or sheet.find("skew") is None:
+        raise RecognitionError("OMR_GEOMETRY_UNAVAILABLE", "Audiveris sheet geometry is incomplete.")
+    return exports[0], read_score(exports[0]), sheet
+
+
 def recognize(image, output_dir, executable, timeout=120):
     image = Path(image).resolve()
     if image.suffix.lower() not in {".png", ".jpg", ".jpeg"} or not image.is_file():
@@ -91,31 +133,71 @@ def recognize(image, output_dir, executable, timeout=120):
             if not re.search(rf"(?m)^- Version:\s+{re.escape(VERSION)}[ \t\r]*$", version_log):
                 raise RecognitionError("VERSION_MISMATCH", f"Expected Audiveris {VERSION}.")
 
-            with log_path.open("ab") as log:
-                exit_code = run_engine(
-                    [executable, *EXPORT_OPTIONS, "-output", export_dir, "--", str(image)],
-                    timeout, log,
+            try:
+                from PIL import Image
+            except ImportError as exc:
+                raise RecognitionError(
+                    "IMAGE_CHECK_UNAVAILABLE", "Install omr/requirements.txt to check raster coverage."
+                ) from exc
+            with Image.open(image) as source:
+                if source.width * source.height > 30_000_000:
+                    raise RecognitionError("INVALID_INPUT", "The image exceeds 30 megapixels.")
+                if "A" in source.getbands() or "transparency" in source.info:
+                    background = Image.new("RGBA", source.size, "white")
+                    background.alpha_composite(source.convert("RGBA"))
+                    raster = background.convert("L")
+                else:
+                    raster = source.convert("L")
+            path, score, sheet = transcribe(
+                executable, image, Path(export_dir) / "initial", timeout, log_path,
+            )
+            coverage = page_coverage(raster, sheet, score.findall("part"))
+            retried = bool(coverage["missing_staves"])
+            if retried:
+                initial = coverage
+                try:
+                    path, score, sheet = transcribe(
+                        executable, image, Path(export_dir) / "short-staff", timeout, log_path,
+                        ("-constant", SHORT_STAFF_OPTION),
+                    )
+                except RecognitionError as exc:
+                    raise RecognitionError(
+                        "STAFF_COVERAGE_MISMATCH", "Visible staves were missing and retry failed.",
+                        page_coverage=initial, retry_code=exc.code,
+                    ) from exc
+                coverage = page_coverage(raster, sheet, score.findall("part"))
+                coverage["before_retry"] = initial
+            coverage["short_staff_retry"] = retried
+            if coverage["status"] == "mismatch" or (retried and coverage["status"] != "matched"):
+                raise RecognitionError(
+                    "STAFF_COVERAGE_MISMATCH", "Cannot account for all visible staves in MusicXML.",
+                    page_coverage=coverage,
                 )
-            if exit_code != 0:
-                raise RecognitionError("RECOGNITION_FAILED", "Audiveris batch recognition failed.", exit_code)
 
-            exports = sorted(Path(export_dir).rglob("*.xml"))
-            if not exports:
-                raise RecognitionError("NO_EXPORT", "Audiveris did not export any MusicXML.", exit_code)
-            if len(exports) != 1:
-                raise RecognitionError("MULTIPLE_EXPORTS", "Expected a single full-page MusicXML export.")
-            parts = read_parts(exports[0])
+            hand_text = recover_hand_text(raster, sheet, score)
+            if hand_text["status"] == "review_required":
+                raise RecognitionError(
+                    "HAND_TEXT_UNCERTAIN", "A hand marking could not be assigned safely.",
+                    page_coverage=coverage, hand_text=hand_text,
+                )
+            parts = score_parts(score)
             destination = job_dir / "recognized.musicxml"
             pending = job_dir / "recognized.tmp"
-            shutil.copyfile(exports[0], pending)
+            if hand_text["markers"]:
+                ElementTree.indent(score, space="  ")
+                ElementTree.ElementTree(score).write(pending, encoding="utf-8", xml_declaration=True)
+            else:
+                shutil.copyfile(path, pending)
             pending.replace(destination)
 
         return {
             "ok": True, "audiveris_version": VERSION, "scope": "full_page",
             "musicxml_path": str(destination), "log_path": str(log_path), "parts": parts,
+            "page_coverage": coverage, "hand_text": hand_text,
         }
     except RecognitionError as exc:
         result = {"ok": False, "code": exc.code, "message": str(exc)}
+        result.update(exc.evidence)
         if exc.engine_exit_code is not None:
             result["engine_exit_code"] = exc.engine_exit_code
     except (OSError, ValueError) as exc:

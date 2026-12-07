@@ -22,7 +22,7 @@
 
 ## 复现命令
 
-固定 Audiveris **5.11.0**，提交 `9e1e55cd2746037d059345881c53e6a6754bffbd`。实测 Windows x64、OpenJDK 25.0.3、Tesseract 5.5.2、Python 3.12.12。使用上游 Windows 控制台发行包及其自带 Java，批处理无须另装 Java。识谱入口只用 Python 标准库。实测未配置 Tesseract 语言包，文字 OCR 打出缺少 `eng` 的提示，乐谱导出通过。 [发行包与校验值](https://github.com/Audiveris/audiveris/releases/expanded_assets/5.11.0) · [Audiveris CLI](https://audiveris.github.io/audiveris/_pages/guides/advanced/cli/) · [MusicXML 导出配置](https://audiveris.github.io/audiveris/_pages/reference/outputs/mxl/)
+固定 Audiveris **5.11.0**，提交 `9e1e55cd2746037d059345881c53e6a6754bffbd`。实测 Windows x64、OpenJDK 25.0.3、Tesseract 5.5.2、Python 3.12.12。使用上游 Windows 控制台发行包及其自带 Java，批处理无须另装 Java。运行当前入口前执行 `python -m pip install -r omr/requirements.txt`。手别文字 OCR 的英语数据、覆盖检查及新增返回字段见 [Issue #9 验收与集成交接](issue9.md)。首轮未配置 `eng` 时，正常乐谱仍可导出。 [发行包与校验值](https://github.com/Audiveris/audiveris/releases/expanded_assets/5.11.0) · [Audiveris CLI](https://audiveris.github.io/audiveris/_pages/guides/advanced/cli/) · [MusicXML 导出配置](https://audiveris.github.io/audiveris/_pages/reference/outputs/mxl/)
 
 在工作树根目录用 PowerShell 执行。已有同版本控制台程序时，可直接将 `$omrExe` 指向它。
 
