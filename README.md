@@ -1,14 +1,14 @@
 # 面向钢琴初学者的拍谱与自动指法标注工具
 
-在本机上传单页 PNG/JPG 乐谱。Audiveris 导出 MusicXML，页面展示排版预览和逐小节识别结果。选择右手谱表和连续 4–8 小节后，PianoPlayer 原版给对应起音添加指法。可下载原版输出 MusicXML 和由这份 MusicXML 导出的 PDF。两个输出保留整页乐谱。
+在本机上传单页 PNG/JPG 乐谱。Audiveris 导出 MusicXML，页面展示排版预览和逐小节识别结果。选择右手谱表和连续 4–8 小节后，可生成并切换原版与初学者指法。MusicXML 和 PDF 下载随当前版本切换，两种格式均保留整页乐谱。
 
 ## Windows 启动
 
-安装 Python 3.10+、Audiveris Windows Console 版和 MuseScore Studio 4。PianoPlayer 使用团队验证的上游提交。项目内可使用以下 PowerShell 命令安装到虚拟环境。
+安装 Python 3.10+、Audiveris 5.11.0 Windows Console 版和 MuseScore Studio 4。PianoPlayer 使用团队验证的上游提交。项目内可使用以下 PowerShell 命令安装到虚拟环境。
 
 ```powershell
 py -3 -m venv .venv
-& .\.venv\Scripts\python.exe -m pip install 'git+https://github.com/marcomusy/pianoplayer@6fb0e2114d7b21f75c0be5208172e1243a57323e'
+& .\.venv\Scripts\python.exe -m pip install -r fingering/requirements.txt
 ```
 
 执行 `powershell.exe -NoProfile -File .\launch.ps1`，会打开 Edge 应用窗口并连接 `http://127.0.0.1:8765/`。桌面快捷方式可使用同一启动命令和项目工作目录。在机器上的安装路径与默认路径不同时，把以下内容保存在工作树根目录的 `launch.local.psd1`，填写实际路径。
@@ -17,17 +17,18 @@ py -3 -m venv .venv
 @{
     PYTHON_EXE      = 'C:\path\to\python.exe'
     AUDIVERIS_EXE   = 'C:\path\to\Audiveris.exe'
-    PIANOPLAYER_EXE = 'C:\path\to\pianoplayer.exe'
     MUSESCORE_EXE   = 'C:\path\to\MuseScore4.exe'
 }
 ```
 
-各工具就绪状态独立显示。修改运行路径后，关闭原有服务进程并重新启动。日志位于 `%LOCALAPPDATA%\PianoFingeringAssistant`。本机图像、XML 和 PDF 转换使用临时目录，请求结束后清理。桌面快捷方式、环境目录、缓存及本机配置均在 Git 忽略清单中。
+如指定 `PYTHON_EXE`，请选择已安装 `fingering/requirements.txt` 的环境。各工具就绪状态独立显示。修改运行路径后，关闭原有服务进程并重新启动。日志位于 `%LOCALAPPDATA%\PianoFingeringAssistant`。本机图像、XML 和 PDF 转换使用临时目录，请求结束后清理。桌面快捷方式、环境目录、缓存及本机配置均在 Git 忽略清单中。
 
 ## 调用约定
 
-- **A · 识谱**：接收 PNG/JPG，Audiveris CLI 使用 `-batch -export -output <目录> -- <图片>`，交付 MusicXML。工作台从 MusicXML 读取 part、staff 和小节编号。页面把实际编号显示给用户，用在 part 内从 1 开始的顺序定位选段。
-- **B · 指法**：接收原始 MusicXML、从 0 开始的 part、从 1 开始的 staff 和起止小节位置。适配器把位置映射为 PianoPlayer 的数字小节号，调用已验证的原版参数 `-r --manual-routing -d 0 --hand-size M --chord-note-stagger-s 0.05 -z`，返回上游原始输出。当前只覆盖选定谱表内的单声部旋律。
-- **PDF 与下载**：MusicXML 下载使用 B 的原始输出字节。PDF 导出使用完全相同的字节执行 `MuseScore4.exe -o score.pdf score.musicxml`。如果 PDF 导出失败，仍可下载已生成的 MusicXML。排版预览采用同一 MuseScore 安装生成。
+- **A · 识谱**：使用 [`omr/recognize.py`](omr/README.md) 识别单页 PNG/JPG。页面显示导出 XML 的实际小节编号，选段以 part 内从 1 开始的文档顺序表示。
+- **B · 指法**：将选段位置映射为实际小节号。用 [`python -m fingering`](baseline/omr-handoff.md) 传入 MusicXML、0 基 part、1 基 staff、voice、起止小节号和 `original` 或 `beginner`，保留 B 的原始输出。当前范围为右手谱表内的单声部旋律。
+- **PDF 与下载**：MusicXML 下载使用 B 的原始输出字节。MuseScore 先用 `MuseScore4.exe -o score.mscz score.musicxml` 导入这份原始 MusicXML，再用 `MuseScore4.exe -S print-a4.mss -o score.pdf score.mscz` 套用 A4 纸型。临时 MSCZ 会自动清理。如果 PDF 导出失败，仍可下载已生成的 MusicXML。排版预览使用同一纸型。
 
-初学者指法切换目前只在标明“示例”的区域出现。正式算法就绪后需接入实际生成及两种下载格式，再做对照验收。
+## 验收样例
+
+上传 [A 的单页截图](omr/fixtures/score.png)，选谱表 1、声部 1、第 2–5 小节。生成原版指法并下载 PDF 与 MusicXML，再切换初学者版本。这个样例的 12 个指法在两版相同。[冒烟谱截图](samples/acceptance.png)可用于在页面观察两版差异，[B 的练习样例](baseline/beginner.md)另含换位对照。人工标注 PDF 的独立输入位于 [samples/manual-fingering.musicxml](samples/manual-fingering.musicxml)，可独立运行 `MuseScore4.exe -o manual-fingering.pdf samples/manual-fingering.musicxml`。导出实测为 MuseScore Studio 4.7.8。

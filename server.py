@@ -3,17 +3,20 @@
 import argparse
 import base64
 import binascii
+from importlib.util import find_spec
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
-from zipfile import BadZipFile, ZipFile
+
+from omr.recognize import recognize as recognize_score
 
 
 ROOT = Path(__file__).resolve().parent
@@ -47,9 +50,7 @@ def tools():
         "recognize": tool("AUDIVERIS_EXE", ("Audiveris.exe", "audiveris"), [
             program_files / "Audiveris/Audiveris.exe"
         ]),
-        "generate": tool("PIANOPLAYER_EXE", ("pianoplayer.exe", "pianoplayer"), [
-            ROOT / ".venv/Scripts/pianoplayer.exe"
-        ]),
+        "generate": sys.executable if find_spec("pianoplayer") else None,
         "export": tool("MUSESCORE_EXE", ("MuseScore4.exe", "mscore4", "musescore4"), [
             program_files / "MuseScore 4/bin/MuseScore4.exe",
             program_files / "MuseScore Studio 4/bin/MuseScore4.exe",
@@ -66,6 +67,7 @@ def run(executable, arguments, message, timeout=90):
             [executable, *map(str, arguments)], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            cwd=ROOT,
         )
     except subprocess.TimeoutExpired as error:
         raise WorkflowError("处理超时。请检查谱面或缩短选段后重试。") from error
@@ -111,6 +113,10 @@ def score_parts(score):
                     "dots": len(note.findall("dot")), "duration": note.findtext("duration", ""),
                     "tie": [tie.get("type") for tie in note.findall("tie")],
                     "finger": [finger.text for finger in note.findall("notations/technical/fingering")],
+                    "crossing": [
+                        mark.text for mark in note.findall("notations/technical/other-technical")
+                        if mark.text in {"拇指穿过", "其他手指跨过拇指"}
+                    ],
                 })
             event_rows.append({"number": measure.get("number", ""), "events": events})
         parts.append({
@@ -132,6 +138,8 @@ def decode_score(payload):
 
 
 def recognize(executable, image, work):
+    if not executable:
+        raise WorkflowError("Audiveris 5.11.0 尚未配置。")
     if image.startswith(b"\x89PNG\r\n\x1a\n"):
         suffix = ".png"
     elif image.startswith(b"\xff\xd8\xff"):
@@ -140,25 +148,22 @@ def recognize(executable, image, work):
         raise WorkflowError("请选择 PNG 或 JPG 格式的单页乐谱截图。")
     source = work / ("score" + suffix)
     source.write_bytes(image)
-    output = work / "omr"
-    output.mkdir()
-    message = "识谱失败。请换一张清晰、正向的单页乐谱截图。"
-    run(executable, ["-batch", "-export", "-output", output, "--", source], message, timeout=150)
-    files = [path for path in output.rglob("*") if path.suffix.lower() in {".mxl", ".xml", ".musicxml"}]
-    if len(files) != 1:
-        raise WorkflowError("未识别出唯一一份乐谱，请上传只含一首曲目的单页截图。")
-    path = files[0]
-    if path.suffix.lower() != ".mxl":
+    result = recognize_score(source, work / "omr", executable, timeout=120)
+    if result["ok"]:
+        path = Path(result["musicxml_path"])
+        if path.stat().st_size > MAX_XML:
+            raise WorkflowError("识谱结果超过 4 MB。")
         return path.read_bytes()
-    try:
-        with ZipFile(path) as archive:
-            container = ET.fromstring(archive.read("META-INF/container.xml"))
-            entry = container.find(".//{*}rootfile").get("full-path")
-            if archive.getinfo(entry).file_size > MAX_XML:
-                raise WorkflowError("识谱结果超过 4 MB。")
-            return archive.read(entry)
-    except (BadZipFile, KeyError, AttributeError, ET.ParseError) as error:
-        raise WorkflowError(message) from error
+    code = result["code"]
+    print(f"Audiveris {code}: {result['message']}", flush=True)
+    messages = {
+        "ENGINE_NOT_FOUND": "无法启动 Audiveris，请检查本机配置。",
+        "ENGINE_VERSION_FAILED": "无法读取 Audiveris 版本，请检查本机配置。",
+        "VERSION_MISMATCH": "请配置 Audiveris 5.11.0 控制台版。",
+        "ENGINE_TIMEOUT": "识谱超时。请换一张清晰、正向的单页乐谱截图。",
+        "MULTIPLE_EXPORTS": "请上传只含一首曲目的单页乐谱。",
+    }
+    raise WorkflowError(messages.get(code, "识谱失败。请使用清晰、正向、白底的单页截图。"))
 
 
 def target_notes(score, part, staff, start, end):
@@ -177,6 +182,9 @@ def generate(executable, data, payload, work):
     except KeyError as error:
         raise WorkflowError("请选择右手谱表和小节范围。") from error
     parts = score.findall("part")
+    mode = payload.get("mode", "original")
+    if mode not in ("original", "beginner"):
+        raise WorkflowError("请选择原版指法或初学者指法。")
     if not all(type(value) is int for value in (part, start, end)) or not 0 <= part < len(parts):
         raise WorkflowError("右手声部或小节范围无效。")
     measures = parts[part].findall("measure")
@@ -194,17 +202,17 @@ def generate(executable, data, payload, work):
     if not staff.isascii() or not staff.isdigit() or int(staff) < 1 or not notes:
         raise WorkflowError("所选小节中没有该谱表的音符。")
     staff_notes = target_notes(score, part, staff, 1, len(measures))
-    if len({note.findtext("voice", "1") for note in staff_notes}) != 1 or any(
+    voices = {note.findtext("voice", "1") for note in staff_notes}
+    if len(voices) != 1 or any(
         note.find("chord") is not None or note.find("unpitched") is not None for note in notes
     ):
         raise WorkflowError("原版工作流需要右手单声部旋律，请选择符合范围的谱表和选段。")
     source, output = work / "source.musicxml", work / "fingering.musicxml"
     source.write_bytes(data)
-    message = "无法生成原版指法，请检查右手谱表和小节范围后重试。"
-    run(executable, [source, "-r", "--manual-routing", "-rpart", part, "--rstaff", staff,
-                     "--lstaff", "2" if staff == "1" else "1", "-s", numbers[start - 1],
-                     "-n", end - start + 1, "-d", "0", "--hand-size", "M",
-                     "--chord-note-stagger-s", "0.05", "-z", "-o", output], message)
+    message = "无法生成指法，请检查右手谱表和小节范围后重试。"
+    run(executable, ["-m", "fingering", source, "--part", part, "--staff", staff,
+                     "--voice", next(iter(voices)), "--start", numbers[start - 1],
+                     "--end", numbers[end - 1], "--mode", mode, "--output", output], message)
     if not output.is_file():
         raise WorkflowError(message)
     result = output.read_bytes()
@@ -218,20 +226,26 @@ def generate(executable, data, payload, work):
         [finger.text for finger in note.findall("notations/technical/fingering")] not in
         [[str(finger)] for finger in range(1, 6)] for note in attacks
     ):
-        raise WorkflowError("原版未能给所选段的每个起音标注指法，请核对谱面并重新选段。")
+        raise WorkflowError("所选段的部分起音缺少指法，请核对谱面并重新选段。")
     return result
 
 
 def render(executable, data, work, preview=False):
     score_tree(data)
     source = work / "score.musicxml"
+    engraving = work / "score.mscz"
     source.write_bytes(data)
     output = work / ("score.png" if preview else "score.pdf")
     message = "MuseScore 无法排版这份 MusicXML，请核对谱面后重试。"
     options = ["-T", "10", "-r", "110"] if preview else []
-    run(executable, [*options, "-o", output, source], message)
+    # MusicXML import can carry page dimensions from the screenshot. Apply the
+    # print style after import so those dimensions do not override A4.
+    run(executable, ["-o", engraving, source], message)
+    if not engraving.is_file():
+        raise WorkflowError(message)
+    run(executable, ["-S", ROOT / "print-a4.mss", *options, "-o", output, engraving], message)
     if preview:
-        images = sorted(work.glob("score-*.png"))
+        images = sorted(work.glob("score-*.png"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
         if output.is_file():
             images = [output]
         if not images:

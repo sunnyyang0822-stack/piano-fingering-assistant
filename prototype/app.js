@@ -144,6 +144,7 @@ let imageFile;
 let imageUrl;
 let recognition;
 let result;
+let mode = "original";
 let busy = false;
 let openingImage = false;
 let imageSelection = 0;
@@ -191,6 +192,9 @@ function syncControls() {
   xmlButton.disabled = waiting || !result;
   routeSelect.disabled = waiting;
   startMeasure.disabled = endMeasure.disabled = waiting || (!recognition && !example);
+  for (const button of resultButtons) {
+    button.disabled = waiting || (!example && (!recognition || !tools.generate));
+  }
 }
 
 async function useTool(statusId, progress, operation) {
@@ -242,7 +246,7 @@ function noteLabel(note) {
   ].filter(Boolean);
   return [
     note.pitch, duration && duration + "附点".repeat(note.dots),
-    ...tie, note.finger.length ? "指法 " + note.finger.join("、") : "",
+    ...tie, note.finger.length ? "指法 " + note.finger.join("、") : "", ...note.crossing,
   ].filter(Boolean).join(" · ");
 }
 
@@ -339,7 +343,9 @@ function updateSource() {
   recognitionPages.replaceChildren();
   measureReview.replaceChildren();
   $("#route-label").hidden = true;
-  versions.hidden = $("#example-note").hidden = Boolean(imageFile);
+  $("#example-note").hidden = Boolean(imageFile);
+  versions.setAttribute("aria-label", imageFile ? "选择指法算法" : "切换指法示例");
+  if (imageFile) selectMode(mode);
   $("#range-legend").textContent = imageFile ? "选择练习段" : "示例选段";
   $("#recognition-caption").textContent = imageFile ? "识谱预览" : "示例 · 识谱预览";
   status("#ocr-status", connected ? (tools.recognize ? (imageFile ? "图片就绪" : "请先选择截图") : "Audiveris 未就绪") : "请从桌面快捷方式启动");
@@ -425,29 +431,32 @@ recognizeButton.addEventListener("click", () => {
   });
 });
 
-generateButton.addEventListener("click", () => {
+function generateSelectedMode() {
   resetResult();
-  useTool("#generate-status", "正在生成原版指法…", async () => {
+  const label = mode === "beginner" ? "初学者指法" : "原版指法";
+  useTool("#generate-status", "正在生成" + label + "…", async () => {
     const { part, staff } = scores();
     const { start, end } = range();
     result = await (await post("generate", JSON.stringify({
-      musicxml: recognition.musicxml, part, staff, start, end,
+      musicxml: recognition.musicxml, part, staff, start, end, mode,
     }), "application/json")).json();
     const output = result.parts[part];
     const first = output.measures[start - 1].number || start;
     const last = output.measures[end - 1].number || end;
     $("#result-preview").hidden = false;
-    $("#result-caption").textContent = "原版指法 · 第 " + first + "–" + last + " 小节";
+    $("#result-caption").textContent = label + " · 第 " + first + "–" + last + " 小节";
     resultScore.hidden = true;
     legendMark.hidden = true;
     $("#result-note").textContent = "音符上方的 1–5 分别表示拇指到小指。下载保留完整乐谱。";
     renderReview(resultReview, output, staff, start, end, true);
     await preview(result.musicxml, resultPages);
-    status("#generate-status", "已生成原版指法");
+    status("#generate-status", "已生成" + label);
     status("#xml-status", "可下载");
     status("#pdf-status", tools.export ? "可下载" : "MuseScore 未就绪");
   });
-});
+}
+
+generateButton.addEventListener("click", generateSelectedMode);
 
 function download(data, filename, type) {
   const blob = new Blob([data], { type });
@@ -460,23 +469,31 @@ function download(data, filename, type) {
 }
 
 xmlButton.addEventListener("click", () => {
-  download(xmlBytes(result.musicxml), "piano-fingering.musicxml", "application/vnd.recordare.musicxml+xml");
+  download(xmlBytes(result.musicxml), downloadName("musicxml"), "application/vnd.recordare.musicxml+xml");
   status("#xml-status", "已发起 MusicXML 下载");
 });
 
 pdfButton.addEventListener("click", () => {
   useTool("#pdf-status", "正在用 MuseScore 导出 PDF…", async () => {
     const response = await post("pdf", xmlBytes(result.musicxml), "application/vnd.recordare.musicxml+xml");
-    download(await response.blob(), "piano-fingering.pdf", "application/pdf");
+    download(await response.blob(), downloadName("pdf"), "application/pdf");
     status("#pdf-status", "已发起 PDF 下载");
   });
 });
 
-function showResult(version) {
-  const beginner = version === "beginner";
+function downloadName(extension) {
+  return (mode === "beginner" ? "piano-fingering-beginner." : "piano-fingering.") + extension;
+}
+
+function selectMode(version) {
   for (const button of resultButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.version === version));
   }
+}
+
+function showResult(version) {
+  const beginner = version === "beginner";
+  selectMode(version);
   resultScore.hidden = false;
   $("#result-caption").textContent = "示例 · " + (beginner ? "初学者指法" : "原版指法") + " · 第 2–5 小节";
   resultScore.setAttribute("aria-label", beginner ? "示例指法，红圈标记拇指穿指" : "原版指法示例");
@@ -496,7 +513,18 @@ for (const select of [startMeasure, endMeasure]) {
     updateRange();
   });
 }
-for (const button of resultButtons) button.addEventListener("click", () => showResult(button.dataset.version));
+for (const button of resultButtons) {
+  button.addEventListener("click", () => {
+    const version = button.dataset.version;
+    if (!imageFile) {
+      showResult(version);
+    } else if (version !== mode) {
+      mode = version;
+      selectMode(mode);
+      if (result) generateSelectedMode();
+    }
+  });
+}
 paintScore($("#source-score"), { labels: false });
 updateSource();
 

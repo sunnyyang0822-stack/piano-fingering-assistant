@@ -12,12 +12,13 @@ function Get-PianoService {
 }
 
 try {
+    Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
     $config = Join-Path $PSScriptRoot 'launch.local.psd1'
     $settings = @{}
     if (Test-Path -LiteralPath $config) {
         $settings = Import-PowerShellDataFile -LiteralPath $config
     }
-    foreach ($key in 'AUDIVERIS_EXE', 'PIANOPLAYER_EXE', 'MUSESCORE_EXE') {
+    foreach ($key in 'AUDIVERIS_EXE', 'MUSESCORE_EXE') {
         if ($settings.ContainsKey($key)) {
             [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
         }
