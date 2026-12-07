@@ -1,0 +1,350 @@
+{
+  "mode": "beginner",
+  "part": 0,
+  "staff": 1,
+  "voice": "1",
+  "start": 2,
+  "end": 5,
+  "measures": [
+    {
+      "measure": 2,
+      "notes": [
+        {
+          "attack": 1,
+          "pitch": "C5",
+          "midi": 72,
+          "onset_quarters": 4.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 2,
+          "pitch": "C5",
+          "midi": 72,
+          "onset_quarters": 5.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 3,
+          "pitch": "D5",
+          "midi": 74,
+          "onset_quarters": 7.0,
+          "duration_quarters": 1.0,
+          "rest_before": true,
+          "original": {
+            "finger": 3,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        }
+      ],
+      "counts": {
+        "original": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        },
+        "beginner": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        }
+      }
+    },
+    {
+      "measure": 3,
+      "notes": [
+        {
+          "attack": 1,
+          "pitch": "E5",
+          "midi": 76,
+          "onset_quarters": 8.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 4,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 3,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 2,
+          "pitch": "G5",
+          "midi": 79,
+          "onset_quarters": 9.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 5,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 5,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 3,
+          "pitch": "F5",
+          "midi": 77,
+          "onset_quarters": 10.0,
+          "duration_quarters": 2.0,
+          "rest_before": false,
+          "original": {
+            "finger": 4,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 4,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        }
+      ],
+      "counts": {
+        "original": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        },
+        "beginner": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        }
+      }
+    },
+    {
+      "measure": 4,
+      "notes": [
+        {
+          "attack": 1,
+          "pitch": "E5",
+          "midi": 76,
+          "onset_quarters": 13.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 3,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 3,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 2,
+          "pitch": "D5",
+          "midi": 74,
+          "onset_quarters": 15.0,
+          "duration_quarters": 1.0,
+          "rest_before": true,
+          "original": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        }
+      ],
+      "counts": {
+        "original": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        },
+        "beginner": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        }
+      }
+    },
+    {
+      "measure": 5,
+      "notes": [
+        {
+          "attack": 1,
+          "pitch": "C5",
+          "midi": 72,
+          "onset_quarters": 16.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 1,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 1,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 2,
+          "pitch": "D5",
+          "midi": 74,
+          "onset_quarters": 17.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 2,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 3,
+          "pitch": "E5",
+          "midi": 76,
+          "onset_quarters": 18.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 3,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 3,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        },
+        {
+          "attack": 4,
+          "pitch": "G5",
+          "midi": 79,
+          "onset_quarters": 19.0,
+          "duration_quarters": 1.0,
+          "rest_before": false,
+          "original": {
+            "finger": 5,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          },
+          "beginner": {
+            "finger": 5,
+            "shift": false,
+            "rapid_shift": false,
+            "shift_during_rest": false,
+            "crossing": null
+          }
+        }
+      ],
+      "counts": {
+        "original": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        },
+        "beginner": {
+          "shift": 0,
+          "rapid_shift": 0,
+          "shift_during_rest": 0,
+          "crossing": 0
+        }
+      }
+    }
+  ]
+}

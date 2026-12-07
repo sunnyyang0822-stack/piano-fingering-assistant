@@ -15,8 +15,9 @@
 在工作树根目录运行以下 PowerShell 命令，使用已安装的 Python 3.10+ 和 Git。第一个运行命令直接调用未修改的上游入口。
 
 ```powershell
-python -m venv .venv
-$ppPython = '.\.venv\Scripts\python.exe'
+$ppEnv = Join-Path ([IO.Path]::GetTempPath()) ('pianoplayer-env-' + [guid]::NewGuid())
+python -m venv $ppEnv
+$ppPython = Join-Path $ppEnv 'Scripts/python.exe'
 & $ppPython -m pip install -r fingering/requirements.txt
 & $ppPython -m pip check
 
@@ -49,3 +50,5 @@ Get-FileHash -Algorithm SHA256 $direct, $wrapped, baseline/smoke-original.xml
 | 5 | C5(1)、D5(2)、E5(3)、G5(5) | 四个音各一拍。 |
 
 12/12 个目标起音各有一个 1–5 指法。第一轮基线记录中，输入及输出通过 MusicXML 4.0 XSD 校验，Verovio 6.4.1 导入并渲染了全部 12 个指法。移除新增指法及其空容器后比较整棵谱面树，音高、时值、重复音、休止、两种延音标记、谱表及小节边界一致。左手和第 1、6 小节无新指法。
+
+人工核对临时参考谱和实际 Audiveris 导出的同样核对，见[Agent C 联调记录](omr-handoff.md)。

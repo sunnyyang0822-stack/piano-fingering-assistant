@@ -73,11 +73,11 @@ def load_line(source: Path, part: int, staff: int, voice: str | None,
         if not matches:
             continue
         note = event.notes[0]
-        if event.kind == "chord" or len(event.notes) != 1:
+        if event.kind == "chord" or len(event.notes) != 1 or _child(note, "chord") is not None:
             raise ValueError(f"第 {event.measure} 小节存在和弦，目标声部须为单声部")
         if event.duration <= 0 or (event.kind == "note" and not event.pitches):
             raise ValueError(f"第 {event.measure} 小节存在无法处理的音符或时值")
-        if event.offset < previous_end and not isclose(event.offset, previous_end, abs_tol=1e-7):
+        if event.offset < previous_end and not isclose(event.offset, previous_end, rel_tol=0.0, abs_tol=1e-7):
             raise ValueError(f"第 {event.measure} 小节所选声部有时间重叠")
         previous_end = event.offset + event.duration
         mapped.add(note)
