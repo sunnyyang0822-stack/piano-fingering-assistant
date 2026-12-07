@@ -1,5 +1,6 @@
 """Recover explicit L.H./R.H. above unambiguous opening notes in piano scores."""
 
+import math
 import os
 import re
 from pathlib import Path
@@ -13,6 +14,7 @@ else:
 
 ABBREVIATION = re.compile(r"([LR])\s*\.\s*H\s*\.?", re.IGNORECASE)
 LOOSE_ABBREVIATION = re.compile(r"[LR]\s*\.?\s*H\s*\.?[,;:]?", re.IGNORECASE)
+TEXT_ARTICULATIONS = {"MARCATO": "strong-accent", "STACCATO": "staccato"}
 
 
 def ocr_words(api, image, box, ril):
@@ -25,31 +27,101 @@ def ocr_words(api, image, box, ril):
             value = (iterator.GetUTF8Text(ril) or "").strip()
             bounds = iterator.BoundingBox(ril)
             if value and bounds:
-                yield value, iterator.Confidence(ril), box[0] + bounds[0] / 3
+                x1, y1, x2, y2 = bounds
+                left, top = box[:2]
+                yield value, iterator.Confidence(ril), (
+                    left + x1 / 3, top + y1 / 3, left + x2 / 3, top + y2 / 3,
+                )
         if not iterator.Next(ril):
             break
 
 
-def opening_x(system, staff_id):
+def opening_chord(system, staff_id):
     stack = system.find("stack[1]")
     slot = stack.find("slot[1]") if stack is not None else None
     if slot is None or slot.get("time-offset") != "0":
         return None
-    chord_ids = {
-        value.attrib["chord"]
+    voices = {
+        value.attrib["chord"]: voice.attrib["id"]
         for voice in system.findall("part/measure[1]/voice")
         for entry in voice.findall("slots/entry")
         if entry.findtext("key") == slot.attrib["id"]
         for value in entry.findall("value[@status='BEGIN']")
     }
     hits = [
-        chord.find("bounds")
-        for chord in system.findall(".//head-chord")
-        if chord.get("id") in chord_ids and chord.get("staff") == staff_id
+        chord for chord in system.findall("sig/inters/head-chord")
+        if chord.get("id") in voices and chord.get("staff") == staff_id
+        and chord.find("bounds") is not None
     ]
-    if len(hits) == 1 and hits[0] is not None:
-        return int(hits[0].attrib["x"])
+    if len(hits) == 1:
+        return hits[0], voices[hits[0].attrib["id"]]
     return None
+
+
+def opening_note(measure, staff, voice):
+    cursor = 0
+    notes = []
+    for item in measure:
+        if item.tag == "note":
+            if item.find("chord") is not None:
+                continue
+            if (cursor == 0 and item.find("pitch") is not None and item.find("grace") is None
+                    and item.findtext("staff", "1") == str(staff)
+                    and item.findtext("voice", "1") == voice):
+                notes.append(item)
+            cursor += int(item.findtext("duration", "0"))
+        elif item.tag == "backup":
+            cursor -= int(item.findtext("duration"))
+        elif item.tag == "forward":
+            cursor += int(item.findtext("duration"))
+    return notes[0] if len(notes) == 1 else None
+
+
+def remove_text_articulations(system, chord, word_box, note, spacing):
+    """Remove only a uniquely linked above-note glyph contained in the OCR word."""
+    if note is None:
+        return
+    targets = {
+        relation.get("target")
+        for relation in system.findall("sig/relations/relation")
+        if relation.get("source") == chord.get("id")
+        and relation.find("chord-articulation") is not None
+    }
+    above = {}
+    chord_y = int(chord.find("bounds").attrib["y"])
+    for inter in system.findall("sig/inters/articulation"):
+        shape = inter.get("shape")
+        bounds = inter.find("bounds")
+        if inter.get("id") not in targets or shape not in TEXT_ARTICULATIONS or bounds is None:
+            continue
+        x, y, width, height = (int(bounds.attrib[key]) for key in ("x", "y", "w", "h"))
+        if y + height / 2 < chord_y:
+            above.setdefault(shape, []).append((x, y, x + width, y + height))
+
+    # The OCR crop was enlarged and mapped back to page pixels. Allow only a
+    # two-pixel rounding/antialias margin, with no search outside that box.
+    margin = min(2, spacing / 8)
+    left, top, right, bottom = word_box
+    for shape, boxes in above.items():
+        if len(boxes) != 1:
+            continue
+        x1, y1, x2, y2 = boxes[0]
+        if (x1 < math.floor(left - margin) or y1 < math.floor(top - margin)
+                or x2 > math.ceil(right + margin) or y2 > math.ceil(bottom + margin)):
+            continue
+        candidates = [
+            (notations, articulations, mark)
+            for notations in note.findall("notations")
+            for articulations in notations.findall("articulations")
+            for mark in articulations.findall(f"{TEXT_ARTICULATIONS[shape]}[@placement='above']")
+        ]
+        if len(candidates) == 1:
+            notations, articulations, mark = candidates[0]
+            articulations.remove(mark)
+            if not len(articulations):
+                notations.remove(articulations)
+            if not len(notations) and not notations.attrib:
+                note.remove(notations)
 
 
 def recover_hand_text(image, sheet, score):
@@ -98,19 +170,21 @@ def recover_hand_text(image, sheet, score):
                     if box[2] <= box[0] or box[3] <= box[1]:
                         result["reason"] = "unsupported_staff_geometry"
                         return result
-                    for word, confidence, x in ocr_words(api, image, box, RIL.WORD):
+                    for word, confidence, word_box in ocr_words(api, image, box, RIL.WORD):
                         if not LOOSE_ABBREVIATION.fullmatch(word):
                             continue
                         match = ABBREVIATION.fullmatch(word)
-                        anchor = opening_x(system, node.attrib["id"])
+                        anchor = opening_chord(system, node.attrib["id"])
+                        x = word_box[0]
                         if (index != 0 or not match or confidence < 75 or anchor is None
-                                or abs(x - anchor) > spacing or number in found):
+                                or abs(x - int(anchor[0].find("bounds").attrib["x"])) > spacing
+                                or number in found):
                             result.update(
                                 status="review_required", reason="hand_marker_unanchored",
                                 candidate={"system_index": index + 1, "staff": number, "x": round(x)},
                             )
                             return result
-                        found[number] = match[1].upper() + ".H."
+                        found[number] = (match[1].upper() + ".H.", anchor, word_box)
     except RuntimeError:
         result["reason"] = "ocr_engine_unavailable"
         return result
@@ -119,7 +193,10 @@ def recover_hand_text(image, sheet, score):
         result["reason"] = "no_opening_markers_detected"
         return result
     measure = parts[0].find("measure[1]")
-    for staff, word in sorted(found.items()):
+    for staff, (word, (chord, voice), word_box) in sorted(found.items()):
+        remove_text_articulations(
+            systems[0], chord, word_box, opening_note(measure, staff, voice), spacing,
+        )
         direction = ET.Element("direction", placement="above")
         ET.SubElement(ET.SubElement(direction, "direction-type"), "words").text = word
         ET.SubElement(direction, "staff").text = str(staff)
