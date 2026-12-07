@@ -75,22 +75,19 @@ def written_marks(note):
 
 
 def _notation_shape(element, ignore_marks=True):
-    # Ignore application-owned annotations and containers made empty by removing them.
+    # Ignore application-owned annotations and semantically empty notation containers.
     children = []
-    removed = False
     for child in element:
         annotation = ignore_marks and _tag(element) == "technical" and (
             _tag(child) == "fingering" or
             (_tag(child) == "other-technical" and child.text in CROSSING_LABELS.values())
         )
         shape = None if annotation else _notation_shape(child, ignore_marks)
-        if shape is None:
-            removed = True
-        else:
+        if shape is not None:
             children.append(shape)
     content = (element.text or "").strip()
     tail = (element.tail or "").strip()
-    if _tag(element) in {"technical", "notations"} and removed and not (
+    if _tag(element) in {"technical", "notations"} and ignore_marks and not (
         children or element.attrib or content or tail
     ):
         return None

@@ -123,6 +123,51 @@ class HandTest(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"previous score")
             self.assertEqual(plan.read_bytes(), b"previous plan")
 
+    def test_target_notation_survives_finger_writeback(self):
+        with TemporaryDirectory() as folder:
+            source = Path(folder, "source.musicxml")
+            output = Path(folder, "result.musicxml")
+            tree = ET.parse(SOURCE)
+            note = tree.find("./part/measure[@number='2']/note[staff='2']")
+            ET.SubElement(note, "notations", {"print-object": "no"})
+            tree.write(source, encoding="utf-8", xml_declaration=True)
+            for mode in ("original", "beginner"):
+                result = run_cli(*arguments("both", mode, output, source=source))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["notes"], 58)
+                written = ET.parse(output).find("./part/measure[@number='2']/note[staff='2']")
+                hidden = written.find("notations[@print-object='no']")
+                self.assertIsNotNone(hidden)
+                self.assertEqual(len(hidden), 0)
+                self.assertEqual(len(written_marks(written)[0]), 1)
+
+    def test_second_hand_retries_incomplete_original_on_clean_notes(self):
+        with TemporaryDirectory() as folder:
+            output = Path(folder, "result.musicxml")
+            report = Path(folder, "report.json")
+            original_generate = score.generate_hands
+            left_depths = []
+
+            def generate(options, right, left):
+                if not options.left_only:
+                    return original_generate(options, right, left)
+                left_depths.append(options.depth)
+                self.assertTrue(all(note.fingering == 0 for note in left))
+                if options.depth == 0:
+                    left[1].fingering = 5
+                    return None
+                return original_generate(options, right, left)
+
+            response = io.StringIO()
+            args = arguments("both", "beginner", output) + ("--report", str(report))
+            with patch("sys.argv", ["fingering", *args]), patch.object(score, "generate_hands", generate):
+                with contextlib.redirect_stdout(response):
+                    self.assertEqual(__main__.main(), 0)
+            self.assertEqual(left_depths, [0, 9])
+            self.assertEqual(json.loads(response.getvalue())["recovered_original_depth"], {"left": 9})
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["hands"]["left"]["original_depth"], 9)
+            self.assertEqual(len(ET.parse(output).findall(".//fingering")), 58)
+
     def test_left_on_single_staff_and_double_hand_range(self):
         with TemporaryDirectory() as folder:
             output = Path(folder, "result.musicxml")

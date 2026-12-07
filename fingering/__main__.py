@@ -64,6 +64,8 @@ def _generate(args, source, routes):
             raise ValueError(f"{'右手' if hand == 'right' else '左手'}：{exc}") from exc
         route = {"part": part, "staff": staff, "voice": line.voice}
         reports[hand] = {**route, "measures": measures}
+        if line.original_depth:
+            reports[hand]["original_depth"] = line.original_depth
         manifests[hand] = {**route, "annotation_plan": plan}
         pending[hand] = (line.target, fingers, crossings)
 
@@ -120,7 +122,7 @@ def main() -> int:
             header = {"mode": args.mode, **routing, "start": args.start, "end": args.end}
             if args.hand == "left":
                 header["hand"] = "left"
-            report = {**header, "measures": reports[args.hand]["measures"]}
+            report = {**header, **reports[args.hand]}
             manifest = {**header, "annotation_plan": manifests[args.hand]["annotation_plan"]}
 
         def write_verified(path: Path) -> None:
@@ -135,6 +137,10 @@ def main() -> int:
         _atomic_write(args.output, write_verified)
         response = {"ok": True, "output": str(paths[1]), **shared, **routing,
                     "notes": sum(len(route["annotation_plan"]) for route in manifests.values())}
+        recovered = {hand: data["original_depth"] for hand, data in reports.items()
+                     if "original_depth" in data}
+        if recovered:
+            response["recovered_original_depth"] = recovered
         if args.report:
             response["report"] = str(args.report.resolve())
         print(json.dumps(response))

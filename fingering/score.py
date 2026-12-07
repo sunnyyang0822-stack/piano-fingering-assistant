@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 from pianoplayer.core import generate_hands
 from pianoplayer.models import AnnotateOptions, INote
 from pianoplayer.musicxml_io import (
-    ScoreInfo, _child, _children, _local_name, _set_note_fingering,
+    ScoreInfo, _child, _children, _local_name, _qname,
     noteseq_from_part, parse_musicxml,
 )
 
@@ -22,6 +22,7 @@ class Line:
     measures: list[int]
     voice: str
     release_times: dict[int, float]
+    original_depth: int = 0
 
 
 def _text(note: ET.Element, name: str, default: str) -> str:
@@ -139,30 +140,46 @@ def select_line(score: ScoreInfo, part: int, staff: int, voice: str | None,
 
 
 def original_fingers(line: Line, start: int, end: int, hand: str = "right") -> list[int]:
-    options = AnnotateOptions(filename="", start_measure=start, n_measures=end - start + 1,
-                              right_only=hand == "right", left_only=hand == "left",
-                              quiet=True, hand_size="M", depth=0)
-    sequences = (line.sequence, None) if hand == "right" else (None, line.sequence)
-    generate_hands(options, *sequences)
-    for note in line.target:
-        if note.fingering not in (1, 2, 3, 4, 5):
-            raise ValueError(f"PianoPlayer 在第 {note.measure} 小节返回缺失指法，MIDI 音高 {note.pitch}")
-    return [int(note.fingering) for note in line.target]
+    target_ids = {id(note) for note in line.target}
+    for depth in (0, 9):
+        # An incomplete first pass must not turn its partial assignments into anchors.
+        sequence = [replace(note) for note in line.sequence]
+        targets = [copy for original, copy in zip(line.sequence, sequence, strict=True)
+                   if id(original) in target_ids]
+        options = AnnotateOptions(filename="", start_measure=start, n_measures=end - start + 1,
+                                  right_only=hand == "right", left_only=hand == "left",
+                                  quiet=True, hand_size="M", depth=depth)
+        sequences = (sequence, None) if hand == "right" else (None, sequence)
+        generate_hands(options, *sequences)
+        missing = next((note for note in targets if note.fingering not in (1, 2, 3, 4, 5)), None)
+        if missing is None:
+            line.original_depth = depth
+            return [int(note.fingering) for note in targets]
+    raise ValueError(f"PianoPlayer 自动深度和固定深度 9 重算后仍缺指法："
+                     f"第 {missing.measure} 小节，MIDI 音高 {missing.pitch}")
 
 
 def write_finger(note: INote, finger: int) -> ET.Element:
     element = note.note21.notes[0]
-    notation = _child(element, "notations")
-    original_fingers = [f for n in _children(element, "notations")
-                        for t in _children(n, "technical") for f in _children(t, "fingering")]
-    if len(original_fingers) == 1 and original_fingers[0].text == str(finger):
-        return original_fingers[0]
-    _set_note_fingering(element, finger, lyrics=False, anchored=False)
-    written = _child(element, "notations")
-    if written is not notation:
-        for index, child in enumerate(element):
-            if _local_name(child.tag) in {"lyric", "play", "listen"}:
-                element.remove(written)
-                element.insert(index, written)
-                break
-    return _child(_child(written, "technical"), "fingering")
+    notations = _children(element, "notations")
+    existing = [(technical, mark) for notation in notations
+                for technical in _children(notation, "technical")
+                for mark in _children(technical, "fingering")]
+    if existing:
+        _, marker = existing[0]
+        for container, duplicate in existing[1:]:
+            container.remove(duplicate)
+    else:
+        # Preserve existing notation containers, including those hidden in print.
+        notation = next((item for item in notations if item.get("print-object") != "no"), None)
+        if notation is None:
+            notation = ET.Element(_qname(element, "notations"))
+            index = next((i for i, child in enumerate(element)
+                          if _local_name(child.tag) in {"lyric", "play", "listen"}), len(element))
+            element.insert(index, notation)
+        container = _child(notation, "technical")
+        if container is None:
+            container = ET.SubElement(notation, _qname(notation, "technical"))
+        marker = ET.SubElement(container, _qname(container, "fingering"))
+    marker.text = str(finger)
+    return marker
