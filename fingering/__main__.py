@@ -1,13 +1,14 @@
-"""Command-line entry point for Agent C and manual reproduction."""
+"""Command-line interface for single-hand or dual-hand MusicXML fingering."""
 
 import argparse
 import json
 import os
 import sys
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from xml.etree.ElementTree import ParseError
+from xml.etree import ElementTree as ET
 
 
 def _atomic_write(destination: Path, write: Callable[[Path], None]) -> None:
@@ -20,25 +21,79 @@ def _atomic_write(destination: Path, write: Callable[[Path], None]) -> None:
         pending.unlink(missing_ok=True)
 
 
+def _routes(args):
+    single = (args.part, args.staff, args.voice)
+    dual = {hand: tuple(getattr(args, f"{hand}_{key}") for key in ("part", "staff", "voice"))
+            for hand in ("right", "left")}
+    if args.hand == "both":
+        if any(value is not None for value in single):
+            raise ValueError("双手模式请使用各手的 part、staff 和 voice 参数")
+        if any(value is None or value == "" for route in dual.values() for value in route):
+            raise ValueError("双手模式必须明确提供每手的 part、staff、voice")
+        if dual["right"] == dual["left"]:
+            raise ValueError("双手必须选择不同的 part、staff、voice 组合")
+        if not 4 <= args.end - args.start + 1 <= 8:
+            raise ValueError("双手模式请选择连续的 4–8 小节")
+        return dual
+    if any(value is not None for route in dual.values() for value in route):
+        raise ValueError("单手模式请使用 --part、--staff、--voice")
+    return {args.hand: (0 if args.part is None else args.part,
+                        1 if args.staff is None else args.staff, args.voice)}
+
+
+def _generate(args, source, routes):
+    from .beginner import beginner_fingers, comparison, rest_opportunities
+    from .crossing import mark_crossing
+    from .score import original_fingers, select_line, write_finger
+    from .verification import annotation_plan
+
+    reports, manifests, pending = {}, {}, {}
+    for hand, (part, staff, voice) in routes.items():
+        try:
+            line = select_line(source, part, staff, voice, args.start, args.end,
+                               respect_hand_markings=args.respect_hand_markings, hand=hand,
+                               require_contiguous=args.hand == "both")
+            original = original_fingers(line, args.start, args.end, hand)
+            rests = rest_opportunities(line)
+            fingers = beginner_fingers(line, original, rests, hand) if args.mode == "beginner" else original
+            measures = comparison(line, original, fingers, rests, args.mode, hand)
+            rows = [row for measure in measures for row in measure["notes"]]
+            crossings = [row[args.mode]["crossing"] if args.mode == "beginner" else None for row in rows]
+            plan = annotation_plan(source.tree.getroot(), line.target, fingers, crossings)
+        except ValueError as exc:
+            raise ValueError(f"{'右手' if hand == 'right' else '左手'}：{exc}") from exc
+        route = {"part": part, "staff": staff, "voice": line.voice}
+        reports[hand] = {**route, "measures": measures}
+        manifests[hand] = {**route, "annotation_plan": plan}
+        pending[hand] = (line.target, fingers, crossings)
+
+    for target, fingers, crossings in pending.values():
+        for note, finger, crossing in zip(target, fingers, crossings, strict=True):
+            marker = write_finger(note, finger)
+            if args.mode == "beginner":
+                mark_crossing(note.note21.notes[0], marker, crossing)
+    return reports, manifests
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="为指定小节的右手单声部生成 MusicXML 指法")
+    parser = argparse.ArgumentParser(description="为指定小节的单手或双手单声部生成 MusicXML 指法")
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", "-o", type=Path, required=True)
     parser.add_argument("--start", type=int, required=True, help="起始小节，含")
     parser.add_argument("--end", type=int, required=True, help="结束小节，含")
-    parser.add_argument("--part", type=int, default=0)
-    parser.add_argument("--staff", type=int, default=1)
-    parser.add_argument("--voice")
+    parser.add_argument("--hand", choices=("right", "left", "both"), default="right")
+    for prefix in ("", "right-", "left-"):
+        parser.add_argument(f"--{prefix}part", type=int)
+        parser.add_argument(f"--{prefix}staff", type=int)
+        parser.add_argument(f"--{prefix}voice")
     parser.add_argument("--mode", choices=("original", "beginner"), default="original")
-    parser.add_argument("--report", type=Path, help="逐小节对照与穿指位置 JSON")
-    parser.add_argument("--annotation-plan", type=Path, help="写回前的逐音指法与位置 JSON")
-    parser.add_argument("--respect-hand-markings", action="store_true", help="算法上下文仅使用右手音符")
+    parser.add_argument("--report", type=Path, help="逐小节对照与穿指位置 JSON，仅供本机核对")
+    parser.add_argument("--annotation-plan", type=Path, help="逐音指法与位置 JSON，仅供本机核对")
+    parser.add_argument("--respect-hand-markings", action="store_true", help="算法上下文按谱中手别标记筛选")
     args = parser.parse_args()
     try:
-        from .beginner import beginner_fingers, comparison, rest_opportunities
-        from .score import load_line, original_fingers, write_finger
-        from .crossing import mark_crossing
-        from .verification import annotation_plan
+        from .score import load_score
+        from .verification import verify_manifest
 
         paths = [args.input.resolve(), args.output.resolve()]
         paths.extend(path.resolve() for path in (args.report, args.annotation_plan) if path)
@@ -46,37 +101,45 @@ def main() -> int:
             raise ValueError("输入、输出和报告必须使用不同的文件路径")
         if args.output.suffix.lower() not in {".xml", ".musicxml"}:
             raise ValueError("输出路径须以 .xml 或 .musicxml 结尾")
-        line = load_line(args.input, args.part, args.staff, args.voice, args.start, args.end,
-                         respect_hand_markings=args.respect_hand_markings)
-        original = original_fingers(line, args.start, args.end)
-        rests = rest_opportunities(line)
-        fingers = beginner_fingers(line, original, rests) if args.mode == "beginner" else original
-        measures = comparison(line, original, fingers, rests, args.mode)
-        rows = [row for measure in measures for row in measure["notes"]]
-        route = {"mode": args.mode, "part": args.part, "staff": args.staff, "voice": line.voice,
-                 "start": args.start, "end": args.end}
-        if args.annotation_plan:
-            plan = annotation_plan(
-                line.score.tree.getroot(), line.target, fingers,
-                (row["beginner"]["crossing"] if args.mode == "beginner" else None for row in rows),
-            )
-            _atomic_write(args.annotation_plan, lambda path: path.write_text(
-                json.dumps({**route, "annotation_plan": plan}, ensure_ascii=False), encoding="utf-8"
-            ))
-        for note, finger, row in zip(line.target, fingers, rows, strict=True):
-            marker = write_finger(note, finger)
-            if args.mode == "beginner":
-                mark_crossing(note.note21.notes[0], marker, row["beginner"]["crossing"])
+        routes = _routes(args)
+        score = load_score(args.input)
+        source = deepcopy(score.tree.getroot())
+        reports, manifests = _generate(args, score, routes)
+        shared = {"mode": args.mode, "start": args.start, "end": args.end}
+        if args.hand == "both":
+            shared["hand"] = args.hand
+            report = {**shared, "hands": reports}
+            manifest = {**shared, "hands": manifests}
+            routing = {"hands": {hand: {key: route[key] for key in ("part", "staff", "voice")}
+                                 for hand, route in manifests.items()}}
+        else:
+            # Keep the previous right-hand JSON schema for existing callers and fixtures.
+            if args.hand == "left":
+                shared["hand"] = "left"
+            routing = {key: reports[args.hand][key] for key in ("part", "staff", "voice")}
+            header = {"mode": args.mode, **routing, "start": args.start, "end": args.end}
+            if args.hand == "left":
+                header["hand"] = "left"
+            report = {**header, "measures": reports[args.hand]["measures"]}
+            manifest = {**header, "annotation_plan": manifests[args.hand]["annotation_plan"]}
 
-        response = {"ok": True, "output": str(paths[1]), "notes": len(fingers), **route}
+        def write_verified(path: Path) -> None:
+            score.write(str(path))
+            verify_manifest(source, ET.parse(path).getroot(), manifest)
+            for destination, payload in ((args.report, report), (args.annotation_plan, manifest)):
+                if destination:
+                    _atomic_write(destination, lambda tmp: tmp.write_text(
+                        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                    ))
+
+        _atomic_write(args.output, write_verified)
+        response = {"ok": True, "output": str(paths[1]), **shared, **routing,
+                    "notes": sum(len(route["annotation_plan"]) for route in manifests.values())}
         if args.report:
-            report = json.dumps({**route, "measures": measures}, ensure_ascii=False, indent=2)
-            _atomic_write(args.report, lambda path: path.write_text(report + "\n", encoding="utf-8"))
-            response["report"] = str(paths[2])
-        _atomic_write(args.output, lambda path: line.score.write(str(path)))
+            response["report"] = str(args.report.resolve())
         print(json.dumps(response))
         return 0
-    except (ImportError, OSError, ParseError, ValueError) as exc:
+    except (ImportError, OSError, ET.ParseError, ValueError, ArithmeticError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=True), file=sys.stderr)
         return 1
 

@@ -2,7 +2,7 @@
 
 import re
 
-from .verification import timed_events
+from .verification import _tag, timed_events
 
 
 HAND_TERMS = {
@@ -24,29 +24,29 @@ def explicit_hand(elements):
     return next(iter(hands), None)
 
 
-def note_hands(part):
+def note_hands(part, single_staff_hand="右"):
     events = list(timed_events(part))
-    staves = {event.findtext("staff", "1") for _, _, _, event in events if event.tag == "note"}
+    staves = {event.findtext("{*}staff", "1") for _, _, _, event in events if _tag(event) == "note"}
     split_staffs = len(staves) > 1 or any(
-        element.text and int(element.text) > 1 for element in part.findall("measure/attributes/staves")
+        element.text and int(element.text) > 1 for element in part.findall("{*}measure/{*}attributes/{*}staves")
     )
     directions = {}
     result = {}
-    ordered = sorted(events, key=lambda item: (item[0], item[2], item[3].tag != "direction"))
+    ordered = sorted(events, key=lambda item: (item[0], item[2], _tag(item[3]) != "direction"))
     for index, _, onset, event in ordered:
-        staff = event.findtext("staff", "1")
-        voice = event.findtext("voice")
-        if event.tag == "direction":
-            hand = explicit_hand(event.findall("direction-type/words"))
+        staff = event.findtext("{*}staff", "1")
+        voice = event.findtext("{*}voice")
+        if _tag(event) == "direction":
+            hand = explicit_hand(event.findall("{*}direction-type/{*}words"))
             if hand:
                 previous = directions.get((staff, voice))
                 if previous and previous[:2] == (index, onset) and previous[2] != hand:
                     hand = "不明确"
                 directions[staff, voice] = (index, onset, hand)
             continue
-        local = explicit_hand(event.findall("notations/technical/other-technical"))
+        local = explicit_hand(event.findall("{*}notations/{*}technical/{*}other-technical"))
         candidates = [directions[key] for key in ((staff, voice or "1"), (staff, None)) if key in directions]
         prevailing = max(candidates, key=lambda change: change[:2])[2] if candidates else None
-        default = "左" if split_staffs and staff != "1" else "右"
+        default = ("左" if staff != "1" else "右") if split_staffs else single_staff_hand
         result[event] = local or prevailing or default
     return result

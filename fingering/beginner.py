@@ -1,7 +1,7 @@
 """Beginner fingering using PianoPlayer geometry, costs and transition constraints."""
 
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import inf
 
 from pianoplayer.hand import Hand
@@ -28,26 +28,33 @@ def rest_opportunities(line: Line) -> list[bool]:
     starts = [start for start, _ in rests]
     opportunities = [False]
     for previous, current in zip(line.target, line.target[1:]):
-        index = bisect_left(starts, previous.time + previous.duration - EPSILON)
+        release = line.release_times.get(id(previous.note21), previous.time + previous.duration)
+        index = bisect_left(starts, release - EPSILON)
         opportunities.append(index < len(rests) and rests[index][1] <= current.time + EPSILON)
     return opportunities
 
 
 def transition(hand: Hand, previous: INote, current: INote,
                first: int, second: int, rest: bool) -> Transition:
-    displacement = abs((current.x - hand.frest[second]) - (previous.x - hand.frest[first]))
+    # The left-hand solver sees decreasing keyboard positions as increasing positions.
+    direction = -1 if hand.LR == "left" else 1
+    pitch_motion = direction * (current.pitch - previous.pitch)
+    displacement = abs(direction * (current.x - previous.x) - (hand.frest[second] - hand.frest[first]))
     crossing = None
     if not rest:
-        if first > 1 and second == 1 and current.pitch > previous.pitch:
+        if first > 1 and second == 1 and pitch_motion > 0:
             crossing = "thumb_under"
-        elif first == 1 and second > 1 and current.pitch < previous.pitch:
+        elif first == 1 and second > 1 and pitch_motion < 0:
             crossing = "finger_over_thumb"
     return Transition(displacement >= SHIFT_DISTANCE - EPSILON or crossing is not None,
                       rest, crossing)
 
 
-def beginner_fingers(line: Line, original: list[int], rests: list[bool]) -> list[int]:
-    hand = Hand(line.target, side="right", size="M")
+def beginner_fingers(line: Line, original: list[int], rests: list[bool],
+                     side: str = "right") -> list[int]:
+    hand = Hand(line.target, side=side, size="M")
+    # Mirror copies for the upstream costs, leaving the real pitches and XML mapping intact.
+    geometry = [replace(note, x=-note.x) for note in line.target] if side == "left" else line.target
     # At depth two the upstream movement cost evaluates one adjacent transition.
     hand.depth = 2
     first_choices = (original[0],) if line.target[0].is_anchor else hand.fingers
@@ -55,16 +62,17 @@ def beginner_fingers(line: Line, original: list[int], rests: list[bool]) -> list
     parents = []
 
     for index, (previous, current) in enumerate(zip(line.target, line.target[1:]), start=1):
+        first_note, second_note = geometry[index - 1:index + 1]
         choices = (original[index],) if current.is_anchor else hand.fingers
         edges = {}
         for first, _ in costs:
             for second in choices:
                 if (first, second) in edges:
                     continue
-                if not rests[index] and hand.skip(first, second, previous, current, hand.hf, "right", 0):
+                if not rests[index] and hand.skip(first, second, first_note, second_note, hand.hf, side, 0):
                     continue
                 move = transition(hand, previous, current, first, second, rests[index])
-                cost = 0.25 * hand.ave_velocity([first, second], [previous, current])
+                cost = 0.25 * hand.ave_velocity([first, second], [first_note, second_note])
                 cost += (0.35 if move.rest else 2.0) * move.shift
                 cost += 0.6 * (move.crossing is not None)
                 cost += 0.12 * (second != original[index])
@@ -101,8 +109,8 @@ def beginner_fingers(line: Line, original: list[int], rests: list[bool]) -> list
     return fingers[::-1]
 
 
-def _statistics(line: Line, fingers: list[int], rests: list[bool]) -> list[dict]:
-    hand = Hand(line.target, side="right", size="M")
+def _statistics(line: Line, fingers: list[int], rests: list[bool], side: str) -> list[dict]:
+    hand = Hand(line.target, side=side, size="M")
     events = [{"shift": False, "rapid_shift": False, "shift_during_rest": False, "crossing": None}]
     last_shift = -inf
     for index, (previous, current) in enumerate(zip(line.target, line.target[1:]), start=1):
@@ -119,9 +127,9 @@ def _statistics(line: Line, fingers: list[int], rests: list[bool]) -> list[dict]
 
 
 def comparison(line: Line, original: list[int], selected: list[int], rests: list[bool],
-               mode: str) -> list[dict]:
-    original_events = _statistics(line, original, rests)
-    selected_events = original_events if mode == "original" else _statistics(line, selected, rests)
+               mode: str, side: str = "right") -> list[dict]:
+    original_events = _statistics(line, original, rests, side)
+    selected_events = original_events if mode == "original" else _statistics(line, selected, rests, side)
     measures = {number: [] for number in line.measures}
     for index, note in enumerate(line.target):
         rows = measures[note.measure]

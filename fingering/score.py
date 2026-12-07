@@ -1,4 +1,4 @@
-"""Select a right-hand line and associate PianoPlayer notes with source XML elements."""
+"""Select a single-hand line and associate PianoPlayer notes with source XML elements."""
 
 from dataclasses import dataclass, replace
 from math import isclose
@@ -21,6 +21,7 @@ class Line:
     rests: list[tuple[float, float]]
     measures: list[int]
     voice: str
+    release_times: dict[int, float]
 
 
 def _text(note: ET.Element, name: str, default: str) -> str:
@@ -30,15 +31,25 @@ def _text(note: ET.Element, name: str, default: str) -> str:
 
 def load_line(source: Path, part: int, staff: int, voice: str | None,
               start: int, end: int, respect_hand_markings: bool = False) -> Line:
+    return select_line(load_score(source), part, staff, voice, start, end, respect_hand_markings)
+
+
+def load_score(source: Path) -> ScoreInfo:
     if source.suffix.lower() not in {".xml", ".musicxml"}:
         raise ValueError("输入应为未压缩的 .xml 或 .musicxml")
-    if part < 0 or staff < 1 or not 0 <= start <= end:
-        raise ValueError("part 从 0 编号，staff 从 1 编号，且小节须满足 0 ≤ start ≤ end")
     score = parse_musicxml(str(source))
     root = score.tree.getroot()
     if _local_name(root.tag) != "score-partwise":
         raise ValueError("需使用 score-partwise MusicXML")
-    parts = _children(root, "part")
+    return score
+
+
+def select_line(score: ScoreInfo, part: int, staff: int, voice: str | None,
+                start: int, end: int, respect_hand_markings: bool = False,
+                hand: str = "right", require_contiguous: bool = False) -> Line:
+    if part < 0 or staff < 1 or not 0 <= start <= end:
+        raise ValueError("part 从 0 编号，staff 从 1 编号，且小节须满足 0 ≤ start ≤ end")
+    parts = _children(score.tree.getroot(), "part")
     if part >= len(parts):
         raise ValueError(f"part {part} 不存在，输入包含 {len(parts)} 个 part")
     all_measures = _children(parts[part], "measure")
@@ -50,6 +61,10 @@ def load_line(source: Path, part: int, staff: int, voice: str | None,
         raise ValueError("目标 part 的小节编号须唯一并按升序排列")
     if start not in numbers or end not in numbers:
         raise ValueError(f"起止小节 {start}–{end} 必须存在于所选 part")
+
+    measures = [number for number in numbers if start <= number <= end]
+    if require_contiguous and measures != list(range(start, end + 1)):
+        raise ValueError("双手模式需要实际存在的连续小节编号")
 
     on_staff = {
         note for measure in all_measures for note in _children(measure, "note")
@@ -64,8 +79,9 @@ def load_line(source: Path, part: int, staff: int, voice: str | None,
     if respect_hand_markings:
         from .hand_routing import note_hands
 
-        hands = note_hands(parts[part])
-        selected = {note for note in selected if hands[note] == "右"}
+        expected = "左" if hand == "left" else "右"
+        hands = note_hands(parts[part], single_staff_hand=expected)
+        selected = {note for note in selected if hands[note] == expected}
     if not selected:
         raise ValueError(f"staff {staff} 上找不到 voice {voice}")
 
@@ -99,16 +115,35 @@ def load_line(source: Path, part: int, staff: int, voice: str | None,
     target = [note for note in sequence if start <= note.measure <= end]
     if not target:
         raise ValueError(f"第 {start}–{end} 小节内的所选声部没有新起音")
+    release_times = {}
+    held = None
+    for event in events:
+        ties = event.tie_types
+        if event.kind == "rest":
+            held = None
+            continue
+        pitch = event.pitches[0].midi
+        if ties & {"stop", "continue"}:
+            if held and held[1] == pitch and isclose(event.offset, held[2], rel_tol=0.0, abs_tol=1e-7):
+                attack, _, _ = held
+                release_times[id(attack)] = event.offset + event.duration
+                held = (attack, pitch, release_times[id(attack)]) if ties & {"start", "continue"} else None
+            else:
+                held = None
+        else:
+            held = (event, pitch, event.offset + event.duration) if "start" in ties else None
     return Line(score, sequence, target,
                 [(event.offset, event.offset + event.duration) for event in events
                  if event.kind == "rest"],
-                [number for number in numbers if start <= number <= end], voice)
+                measures, voice, release_times)
 
 
-def original_fingers(line: Line, start: int, end: int) -> list[int]:
+def original_fingers(line: Line, start: int, end: int, hand: str = "right") -> list[int]:
     options = AnnotateOptions(filename="", start_measure=start, n_measures=end - start + 1,
-                              right_only=True, quiet=True, hand_size="M", depth=0)
-    generate_hands(options, line.sequence, None)
+                              right_only=hand == "right", left_only=hand == "left",
+                              quiet=True, hand_size="M", depth=0)
+    sequences = (line.sequence, None) if hand == "right" else (None, line.sequence)
+    generate_hands(options, *sequences)
     for note in line.target:
         if note.fingering not in (1, 2, 3, 4, 5):
             raise ValueError(f"PianoPlayer 在第 {note.measure} 小节返回缺失指法，MIDI 音高 {note.pitch}")
