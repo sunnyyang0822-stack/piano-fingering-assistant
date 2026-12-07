@@ -9,6 +9,7 @@
 ```powershell
 py -3 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r fingering/requirements.txt
+& .\.venv\Scripts\python.exe -m pip install -r omr/requirements.txt
 ```
 
 执行 `powershell.exe -NoProfile -File .\launch.ps1`，会打开 Edge 应用窗口并连接 `http://127.0.0.1:8765/`。桌面快捷方式可使用同一启动命令和项目工作目录。在机器上的安装路径与默认路径不同时，把以下内容保存在工作树根目录的 `launch.local.psd1`，填写实际路径。
@@ -18,10 +19,11 @@ py -3 -m venv .venv
     PYTHON_EXE      = 'C:\path\to\python.exe'
     AUDIVERIS_EXE   = 'C:\path\to\Audiveris.exe'
     MUSESCORE_EXE   = 'C:\path\to\MuseScore4.exe'
+    TESSDATA_PREFIX = 'C:\path\to\tessdata'
 }
 ```
 
-如指定 `PYTHON_EXE`，请选择已安装 `fingering/requirements.txt` 的环境。各工具就绪状态独立显示。修改运行路径后，关闭原有服务进程并重新启动。日志位于 `%LOCALAPPDATA%\PianoFingeringAssistant`。本机图像、XML 和 PDF 转换使用临时目录，请求结束后清理。桌面快捷方式、环境目录、缓存及本机配置均在 Git 忽略清单中。
+如指定 `PYTHON_EXE`，请选择已安装两份依赖清单的环境。手别识别所需的英语模型 `eng.traineddata` 放入 `TESSDATA_PREFIX`。安装及复验方法见[手别与漏行说明](omr/issue9.md)。如果本机 Java 可用内存不足，可在本机配置内设置 `_JAVA_OPTIONS = '-Xms32m -Xmx320m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1'`。修改配置后，关闭原有服务进程并重新启动。日志位于 `%LOCALAPPDATA%\PianoFingeringAssistant`。本机图像、XML 和 PDF 转换使用临时目录，请求结束后清理。
 
 ## 调用约定
 

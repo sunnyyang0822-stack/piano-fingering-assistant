@@ -430,6 +430,10 @@ recognizeButton.addEventListener("click", () => {
   updateSource();
   useTool("#ocr-status", "正在识谱，请稍候…", async () => {
     recognition = await (await post("recognize", imageFile, imageFile.type)).json();
+    if (!recognition.musicxml || !recognition.parts?.length) {
+      updateSource();
+      throw new Error("乐谱识别不完整，请上传清晰的完整单页谱图。");
+    }
     $("#recognition-caption").textContent = "识谱预览 · 来自上传截图";
     $("#hand-label").hidden = false;
     loadRoutes();

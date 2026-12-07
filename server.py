@@ -27,6 +27,13 @@ MAX_BODY = 12 * 1024 * 1024
 MAX_XML = 4 * 1024 * 1024
 TOOL_SLOTS = BoundedSemaphore(1)
 ENGINE_HANDS = {"right": MODES, "left": MODES}
+RECOGNITION_BLOCKS = {
+    "HAND_TEXT_UNCERTAIN": "无法确认手别标记，请换一张清晰的谱图。",
+    "HAND_TEXT_CONFLICT": "手别标记冲突，请换一张清晰的谱图。",
+    "STAFF_COVERAGE_MISMATCH": "乐谱识别不完整，请上传清晰的完整单页谱图。",
+    "IMAGE_CHECK_UNAVAILABLE": "乐谱完整性检查未就绪，请检查本机识谱配置。",
+    "HAND_TEXT_UNAVAILABLE": "手别识别未就绪，请检查本机识谱配置。",
+}
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -37,6 +44,12 @@ STATIC = {
 
 class WorkflowError(Exception):
     pass
+
+
+class RecognitionBlocked(WorkflowError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 def tool(variable, names, installs=()):
@@ -157,12 +170,33 @@ def recognize(executable, image, work):
     source.write_bytes(image)
     result = recognize_score(source, work / "omr", executable, timeout=120)
     if result["ok"]:
+        hand_text = result.get("hand_text", {})
+        reason = hand_text.get("reason")
+        if reason in {"ocr_model_missing", "ocr_dependency_missing", "ocr_engine_unavailable"}:
+            print(f"Audiveris hand text unavailable: {reason}", flush=True)
+            raise RecognitionBlocked("HAND_TEXT_UNAVAILABLE", RECOGNITION_BLOCKS["HAND_TEXT_UNAVAILABLE"])
+        if hand_text.get("status") == "review_required" or reason == "native_abbreviation_requires_review":
+            print(f"Audiveris hand text unresolved: {reason}", flush=True)
+            raise RecognitionBlocked("HAND_TEXT_UNCERTAIN", RECOGNITION_BLOCKS["HAND_TEXT_UNCERTAIN"])
         path = Path(result["musicxml_path"])
         if path.stat().st_size > MAX_XML:
             raise WorkflowError("识谱结果超过 4 MB。")
-        return path.read_bytes()
+        data = path.read_bytes()
+        for part in score_tree(data).findall("part"):
+            if "不明确" in note_hands(part).values():
+                print("Audiveris: conflicting hand directions in MusicXML", flush=True)
+                raise RecognitionBlocked("HAND_TEXT_CONFLICT", RECOGNITION_BLOCKS["HAND_TEXT_CONFLICT"])
+        return data
     code = result["code"]
     print(f"Audiveris {code}: {result['message']}", flush=True)
+    log_path = result.get("log_path")
+    if log_path and code in {"RECOGNITION_FAILED", "STAFF_COVERAGE_MISMATCH", "OMR_GEOMETRY_UNAVAILABLE"}:
+        try:
+            with Path(log_path).open("rb") as log:
+                log.seek(max(0, Path(log_path).stat().st_size - 3500))
+                print(log.read().decode("utf-8", errors="replace"), flush=True)
+        except OSError:
+            pass
     messages = {
         "ENGINE_NOT_FOUND": "无法启动 Audiveris，请检查本机配置。",
         "ENGINE_VERSION_FAILED": "无法读取 Audiveris 版本，请检查本机配置。",
@@ -170,6 +204,10 @@ def recognize(executable, image, work):
         "ENGINE_TIMEOUT": "识谱超时。请换一张清晰、正向的单页乐谱截图。",
         "MULTIPLE_EXPORTS": "请上传只含一首曲目的单页乐谱。",
     }
+    if code == "HAND_TEXT_UNCERTAIN" and result.get("hand_text", {}).get("reason") == "hand_marker_conflict":
+        code = "HAND_TEXT_CONFLICT"
+    if code in RECOGNITION_BLOCKS:
+        raise RecognitionBlocked(code, RECOGNITION_BLOCKS[code])
     raise WorkflowError(messages.get(code, "识谱失败。请使用清晰、正向、白底的单页截图。"))
 
 
@@ -364,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
                     response = {"pages": render(available["export"], body, work, preview=True)}
                 else:
                     document = render(available["export"], body, work)
+        except RecognitionBlocked as error:
+            code, response = 422, {"error": str(error), "code": error.code}
         except WorkflowError as error:
             code, response = 422, {"error": str(error)}
         except (ValueError, UnicodeError):

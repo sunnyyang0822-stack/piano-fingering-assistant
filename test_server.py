@@ -192,3 +192,43 @@ def mark_hand(measure, staff, term, offset=0):
     ET.SubElement(direction, "staff").text = str(staff)
     insertion = next(index for index, event in enumerate(measure) if event.tag == "note")
     measure.insert(insertion, direction)
+
+
+class RecognitionFailureTest(unittest.TestCase):
+    def test_diagnostic_codes_have_short_localized_messages(self):
+        cases = {
+            "HAND_TEXT_CONFLICT": "手别标记冲突",
+            "HAND_TEXT_UNCERTAIN": "无法确认手别标记",
+            "STAFF_COVERAGE_MISMATCH": "识别不完整",
+        }
+        for code, message in cases.items():
+            with self.subTest(code=code), TemporaryDirectory() as directory:
+                with patch.object(server, "recognize_score", return_value={
+                    "ok": False, "code": code, "message": "local diagnostic details",
+                }), contextlib.redirect_stdout(io.StringIO()) as log:
+                    with self.assertRaisesRegex(server.RecognitionBlocked, message) as caught:
+                        server.recognize("Audiveris.exe", b"\x89PNG\r\n\x1a\n", Path(directory))
+                self.assertEqual(caught.exception.code, code)
+                self.assertNotIn("local diagnostic details", str(caught.exception))
+                self.assertIn("local diagnostic details", log.getvalue())
+
+    def test_missing_hand_ocr_model_does_not_fall_back_to_clef_order(self):
+        with TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(server, "recognize_score", return_value={
+                "ok": True, "hand_text": {"status": "unconfirmed", "reason": "ocr_model_missing"},
+            }):
+                with self.assertRaisesRegex(server.RecognitionBlocked, "手别识别未就绪"):
+                    server.recognize("Audiveris.exe", b"\x89PNG\r\n\x1a\n", Path(directory))
+
+    def test_contradictory_musicxml_directions_are_blocked(self):
+        score = ET.parse(FIXTURE)
+        first = score.find("part/measure")
+        mark_hand(first, 1, "L.H.")
+        mark_hand(first, 1, "R.H.")
+        with TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            directory = Path(directory)
+            xml = directory / "recognized.musicxml"
+            score.write(xml, encoding="utf-8", xml_declaration=True)
+            with patch.object(server, "recognize_score", return_value={"ok": True, "musicxml_path": str(xml)}):
+                with self.assertRaisesRegex(server.RecognitionBlocked, "手别标记冲突"):
+                    server.recognize("Audiveris.exe", b"\x89PNG\r\n\x1a\n", directory)

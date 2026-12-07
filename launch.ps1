@@ -18,7 +18,7 @@ try {
     if (Test-Path -LiteralPath $config) {
         $settings = Import-PowerShellDataFile -LiteralPath $config
     }
-    foreach ($key in 'AUDIVERIS_EXE', 'MUSESCORE_EXE') {
+    foreach ($key in 'AUDIVERIS_EXE', 'MUSESCORE_EXE', 'TESSDATA_PREFIX', '_JAVA_OPTIONS') {
         if ($settings.ContainsKey($key)) {
             [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
         }
