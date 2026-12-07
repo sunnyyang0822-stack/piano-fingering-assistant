@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>钢琴指法助手</title>
+  <link rel="stylesheet" href="prototype/styles.css">
+  <script src="prototype/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="brand"><i class="piano" aria-hidden="true"></i>钢琴指法助手</span>
+      <span class="edition">本地流程原型</span>
+    </div>
+  </header>
+
+  <main>
+    <div class="intro">
+      <div>
+        <h1>从乐谱截图到指法练习谱</h1>
+        <p>上传一页乐谱，选出想练的几小节，再查看指法标注。</p>
+      </div>
+      <div class="scope"><strong>4–8</strong><span>小节<br>右手单声部</span></div>
+    </div>
+
+    <div class="workflow">
+      <section class="step" aria-labelledby="upload-heading">
+        <header class="step-heading">
+          <span class="step-number" aria-hidden="true">01</span>
+          <div><h2 id="upload-heading">上传乐谱截图</h2><p>请选择清晰、正向的单页印刷五线谱。</p></div>
+        </header>
+        <div class="upload-actions">
+          <label class="button primary file-button">
+            <span class="upload-icon" aria-hidden="true"></span>选择图片
+            <input id="sheet-file" type="file" accept="image/*" aria-label="选择乐谱图片">
+          </label>
+          <button type="button" id="show-sample" class="text-button" hidden>恢复示例</button>
+          <span id="file-status" class="muted" role="status">图片仅在本机预览</span>
+        </div>
+        <figure class="preview source">
+          <figcaption id="source-caption">示例 · 原图</figcaption>
+          <div id="source-sample" class="source-sheet">
+            <div class="sheet-title">五指练习</div>
+            <canvas id="source-score" width="600" height="86" role="img" aria-label="自制五指练习乐谱示例"></canvas>
+          </div>
+        </figure>
+      </section>
+
+      <section class="step" aria-labelledby="recognition-heading">
+        <header class="step-heading">
+          <span class="step-number" aria-hidden="true">02</span>
+          <div><h2 id="recognition-heading">预览识谱并选段</h2><p>先核对谱面，再选择要练习的小节。</p></div>
+        </header>
+        <div class="action-line">
+          <button class="button" type="button" disabled aria-describedby="ocr-status">开始识谱</button>
+          <span class="pending" id="ocr-status">待接入</span>
+        </div>
+        <figure class="preview">
+          <figcaption>示例 · 识谱预览</figcaption>
+          <div class="score-scroll"><canvas id="recognition-score" width="600" height="94" role="img" aria-label="固定示例的六个小节，高亮表示示例选段"></canvas></div>
+        </figure>
+        <fieldset class="measure-range">
+          <legend>示例选段</legend>
+          <label>起始小节 <select id="start-measure" aria-describedby="range-status"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
+          <label>结束小节 <select id="end-measure" aria-describedby="range-status"><option value="4">4</option><option value="5" selected>5</option><option value="6">6</option></select></label>
+          <span id="range-status" class="muted" role="status">已选 4 小节</span>
+        </fieldset>
+      </section>
+
+      <section class="step" aria-labelledby="fingering-heading">
+        <header class="step-heading">
+          <span class="step-number" aria-hidden="true">03</span>
+          <div><h2 id="fingering-heading">生成指法</h2><p>切换查看两种指法的标注示例。</p></div>
+        </header>
+        <div class="result-actions">
+          <div class="action-line">
+            <button class="button" type="button" disabled aria-describedby="generate-status">生成指法</button>
+            <span class="pending" id="generate-status">待接入</span>
+          </div>
+          <div class="result-options" role="group" aria-label="切换指法示例">
+            <button type="button" data-version="original" aria-pressed="false">原版指法</button>
+            <button type="button" data-version="beginner" aria-pressed="true">初学者指法</button>
+          </div>
+        </div>
+        <figure class="preview">
+          <figcaption id="result-caption">示例 · 初学者指法 · 第 2–5 小节</figcaption>
+          <div class="score-scroll"><canvas id="result-score" width="600" height="102" role="img" aria-describedby="result-legend"></canvas></div>
+          <p class="result-legend" id="result-legend"><span class="legend-mark" aria-hidden="true"></span><span id="result-note">红圈标记关键穿指，拇指从 3 指下方通过。</span></p>
+        </figure>
+        <p class="preview-note">固定示例，与上传图片及选段无关。</p>
+      </section>
+
+      <section class="step" aria-labelledby="download-heading">
+        <header class="step-heading">
+          <span class="step-number" aria-hidden="true">04</span>
+          <div><h2 id="download-heading">下载练习谱</h2><p>生成完成后，按用途选择文件格式。</p></div>
+        </header>
+        <ul class="downloads">
+          <li>
+            <span class="format" aria-hidden="true">PDF</span>
+            <div><strong>打印练习</strong><p>适合打印后放在琴架上。</p></div>
+            <div class="download-action"><button class="button" type="button" disabled aria-describedby="pdf-status">下载 PDF</button><span class="pending" id="pdf-status">待接入</span></div>
+          </li>
+          <li>
+            <span class="format" aria-hidden="true">XML</span>
+            <div><strong>编辑乐谱</strong><p>可用制谱软件继续编辑。</p></div>
+            <div class="download-action"><button class="button" type="button" disabled aria-describedby="xml-status">下载 MusicXML</button><span class="pending" id="xml-status">待接入</span></div>
+          </li>
+        </ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
