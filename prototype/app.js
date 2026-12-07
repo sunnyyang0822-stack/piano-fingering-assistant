@@ -110,104 +110,400 @@ function paintScore(canvas, { first = 1, last = 6, selected, version, labels = t
   stroke(endX + 2, staffTop, endX + 2, staffBottom);
 }
 
-const sheetFile = document.querySelector("#sheet-file");
-const showSample = document.querySelector("#show-sample");
-const sourceSample = document.querySelector("#source-sample");
-const sourceCaption = document.querySelector("#source-caption");
+
+const $ = (selector) => document.querySelector(selector);
+const sheetFile = $("#sheet-file");
+const sourceSample = $("#source-sample");
+const showSample = $("#show-sample");
 const userPreview = document.createElement("img");
 userPreview.id = "user-preview";
-userPreview.alt = "你选择的乐谱截图";
+userPreview.alt = "上传的乐谱截图";
 userPreview.hidden = true;
 sourceSample.after(userPreview);
-const fileStatus = document.querySelector("#file-status");
-let activeUrl;
-let selection = 0;
+
+const startMeasure = $("#start-measure");
+const endMeasure = $("#end-measure");
+const routeSelect = $("#route");
+const recognitionScore = $("#recognition-score");
+const resultScore = $("#result-score");
+const recognitionPages = $("#recognition-pages");
+const resultPages = $("#result-pages");
+const measureReview = $("#measure-review");
+const resultReview = $("#result-review");
+const versions = $("#fingering-heading").closest(".step").querySelector(".result-options");
+const resultButtons = [...document.querySelectorAll("[data-version]")];
+const legendMark = $(".legend-mark");
+const recognizeButton = $("#recognize");
+const generateButton = $("#generate");
+const pdfButton = $("#download-pdf");
+const xmlButton = $("#download-xml");
+
+let tools = {};
+let connected = false;
+let imageFile;
+let imageUrl;
+let recognition;
+let result;
+let busy = false;
+let openingImage = false;
+let imageSelection = 0;
+
+function status(id, message, error = false) {
+  const target = $(id);
+  target.dataset.error = String(error);
+  target.textContent = message;
+}
+
+function selectOptions(select, options, selected) {
+  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  select.value = String(selected);
+}
+
+function scores() {
+  const [part, staff] = routeSelect.value.split(":");
+  return { part: Number(part), staff };
+}
+
+function range() {
+  const start = Number(startMeasure.value);
+  const end = Number(endMeasure.value);
+  const count = end - start + 1;
+  const part = recognition?.parts[scores().part];
+  const staff = scores().staff;
+  const notes = part?.measures.slice(start - 1, end).flatMap((measure) =>
+    measure.events.filter((note) => note.staff === staff)
+  );
+  return {
+    start, end, count, notes,
+    valid: start > 0 && count >= workRange.min && count <= workRange.max &&
+      (!recognition || Boolean(notes?.some((note) => !["休止", "无定音"].includes(note.pitch)))),
+  };
+}
+
+function syncControls() {
+  const example = !imageFile;
+  const waiting = busy || openingImage;
+  sheetFile.disabled = busy;
+  showSample.disabled = busy;
+  recognizeButton.disabled = waiting || !imageFile || !tools.recognize;
+  generateButton.disabled = waiting || !recognition || !tools.generate || !range().valid;
+  pdfButton.disabled = waiting || !result || !tools.export;
+  xmlButton.disabled = waiting || !result;
+  routeSelect.disabled = waiting;
+  startMeasure.disabled = endMeasure.disabled = waiting || (!recognition && !example);
+}
+
+async function useTool(statusId, progress, operation) {
+  busy = true;
+  syncControls();
+  status(statusId, progress);
+  try {
+    await operation();
+  } catch (error) {
+    status(statusId, error.message, true);
+  } finally {
+    busy = false;
+    syncControls();
+  }
+}
+
+async function request(path, options = {}) {
+  let response;
+  try {
+    response = await fetch("/api/" + path, options);
+  } catch {
+    throw new Error("无法连接本机服务，请从桌面快捷方式重新启动。");
+  }
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({}));
+    throw new Error(problem.error || "本机服务处理失败，请重试。");
+  }
+  return response;
+}
+
+function post(path, body, type) {
+  return request(path, { method: "POST", body, headers: { "Content-Type": type } });
+}
+
+function xmlBytes(value) {
+  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
+}
+
+const noteTypes = {
+  whole: "全音符", half: "二分", quarter: "四分", eighth: "八分",
+  "16th": "十六分", "32nd": "三十二分",
+};
+
+function noteLabel(note) {
+  const duration = noteTypes[note.type] || note.type || (note.duration ? "时值 " + note.duration : "");
+  const tie = [
+    note.tie.includes("stop") ? "延音续接" : "",
+    note.tie.includes("start") ? "延音起点" : "",
+  ].filter(Boolean);
+  return [
+    note.pitch, duration && duration + "附点".repeat(note.dots),
+    ...tie, note.finger.length ? "指法 " + note.finger.join("、") : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function renderReview(target, part, staff, start, end, onlySelected = false) {
+  const list = document.createElement("ol");
+  list.className = "measure-review-list";
+  part.measures.forEach((measure, index) => {
+    const selected = index + 1 >= start && index + 1 <= end;
+    if (onlySelected && !selected) return;
+    const entry = document.createElement("li");
+    entry.dataset.selected = String(selected);
+    const label = document.createElement("strong");
+    label.textContent = "第 " + (measure.number || index + 1) + " 小节";
+    const notes = document.createElement("span");
+    notes.textContent = measure.events.filter((note) => note.staff === staff).map(noteLabel).join(" ｜ ") || "此谱表无音符";
+    entry.append(label, notes);
+    list.append(entry);
+  });
+  target.replaceChildren(list);
+  target.hidden = false;
+}
+
+async function preview(value, target) {
+  target.replaceChildren();
+  target.hidden = true;
+  if (!tools.export) return false;
+  try {
+    const response = await post("preview", xmlBytes(value), "application/vnd.recordare.musicxml+xml");
+    const { pages } = await response.json();
+    const images = pages.map((png, index) => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + png;
+      image.alt = "第 " + (index + 1) + " 页谱面";
+      return image;
+    });
+    target.replaceChildren(...images);
+    target.hidden = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function updateRange() {
+  const { start, end, count, valid } = range();
+  for (const select of [startMeasure, endMeasure]) {
+    select.setAttribute("aria-invalid", String((recognition || !imageFile) && !valid));
+  }
+  if (!imageFile) {
+    status("#range-status", valid ? "已选 " + count + " 小节" : "请选择连续的 4–8 小节");
+    paintScore(recognitionScore, { selected: valid ? { start, end } : undefined });
+  } else if (recognition) {
+    status("#range-status", valid ? "已选 " + count + " 小节" : "请选择含音符的连续 4–8 小节", !valid);
+    const { part, staff } = scores();
+    renderReview(measureReview, recognition.parts[part], staff, start, end);
+  } else {
+    status("#range-status", "识谱完成后可选段");
+  }
+  syncControls();
+}
+
+function resetResult() {
+  result = undefined;
+  $("#result-preview").hidden = Boolean(imageFile);
+  resultReview.hidden = resultPages.hidden = true;
+  resultReview.replaceChildren();
+  resultPages.replaceChildren();
+  status("#pdf-status", !tools.export && connected ? "MuseScore 未就绪" : "请先生成指法");
+  status("#xml-status", "请先生成指法");
+  status("#generate-status", !tools.generate && connected ? "PianoPlayer 未就绪" : recognition ? "选段后可生成" : "请先识谱并选段");
+}
+
+function loadRoutes() {
+  const options = recognition.parts.flatMap((part) =>
+    Object.entries(part.staffs).map(([staff, voices]) =>
+      [part.index + ":" + staff, part.name + " · 谱表 " + staff + " · 声部 " + voices.join("、")]
+    )
+  );
+  selectOptions(routeSelect, options, options[0]?.[0]);
+  loadMeasures();
+}
+
+function loadMeasures() {
+  const part = recognition.parts[scores().part];
+  const options = part.measures.map((measure, index) => [index + 1, measure.number || index + 1]);
+  selectOptions(startMeasure, options, 1);
+  selectOptions(endMeasure, options, Math.min(options.length, 4));
+}
+
+function updateSource() {
+  recognition = undefined;
+  recognitionScore.hidden = Boolean(imageFile);
+  recognitionPages.hidden = measureReview.hidden = true;
+  recognitionPages.replaceChildren();
+  measureReview.replaceChildren();
+  $("#route-label").hidden = true;
+  versions.hidden = $("#example-note").hidden = Boolean(imageFile);
+  $("#range-legend").textContent = imageFile ? "选择练习段" : "示例选段";
+  $("#recognition-caption").textContent = imageFile ? "识谱预览" : "示例 · 识谱预览";
+  status("#ocr-status", connected ? (tools.recognize ? (imageFile ? "图片就绪" : "请先选择截图") : "Audiveris 未就绪") : "请从桌面快捷方式启动");
+  if (imageFile) {
+    selectOptions(startMeasure, [], "");
+    selectOptions(endMeasure, [], "");
+  } else {
+    selectOptions(startMeasure, [[1, "1"], [2, "2"], [3, "3"]], 2);
+    selectOptions(endMeasure, [[4, "4"], [5, "5"], [6, "6"]], 5);
+  }
+  resetResult();
+  if (!imageFile) showResult("original");
+  updateRange();
+}
 
 sheetFile.addEventListener("change", async () => {
   const file = sheetFile.files[0];
   if (!file) return;
-  const request = ++selection;
-  const candidateUrl = URL.createObjectURL(file);
+  const selection = ++imageSelection;
+  const candidate = URL.createObjectURL(file);
+  openingImage = true;
+  syncControls();
+  status("#file-status", "正在打开图片…");
   const image = new Image();
-  image.src = candidateUrl;
-  fileStatus.dataset.error = "false";
-  fileStatus.textContent = "正在打开图片…";
+  image.src = candidate;
   try {
+    if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 12 * 1024 * 1024) throw new Error();
     await image.decode();
-    if (request !== selection) {
-      URL.revokeObjectURL(candidateUrl);
+    if (selection !== imageSelection) {
+      URL.revokeObjectURL(candidate);
       return;
     }
-    if (activeUrl) URL.revokeObjectURL(activeUrl);
-    activeUrl = candidateUrl;
-    userPreview.src = activeUrl;
-    sourceCaption.textContent = "你的图片 · 本地预览";
-    fileStatus.textContent = file.name;
-    sourceSample.hidden = true;
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    imageUrl = candidate;
+    imageFile = file;
+    userPreview.src = candidate;
     userPreview.hidden = false;
+    sourceSample.hidden = true;
     showSample.hidden = false;
+    $("#source-caption").textContent = "上传的截图";
+    status("#file-status", file.name);
+    updateSource();
   } catch {
-    URL.revokeObjectURL(candidateUrl);
-    if (request !== selection) return;
+    URL.revokeObjectURL(candidate);
+    if (selection !== imageSelection) return;
     sheetFile.value = "";
-    fileStatus.dataset.error = "true";
-    fileStatus.textContent = "无法打开这张图片，请换一张 PNG 或 JPG。";
+    const recovery = imageFile ? "当前仍显示 " + imageFile.name + "。" : "";
+    status("#file-status", "无法打开图片，请选择 12 MB 以内的 PNG 或 JPG。" + recovery, true);
+  } finally {
+    if (selection === imageSelection) {
+      openingImage = false;
+      syncControls();
+    }
   }
 });
 
 showSample.addEventListener("click", () => {
-  selection++;
-  if (activeUrl) URL.revokeObjectURL(activeUrl);
-  activeUrl = undefined;
+  imageSelection++;
+  openingImage = false;
+  if (imageUrl) URL.revokeObjectURL(imageUrl);
+  imageFile = imageUrl = undefined;
   userPreview.removeAttribute("src");
-  userPreview.hidden = true;
+  userPreview.hidden = showSample.hidden = true;
   sourceSample.hidden = false;
-  showSample.hidden = true;
   sheetFile.value = "";
   sheetFile.focus();
-  sourceCaption.textContent = "示例 · 原图";
-  fileStatus.dataset.error = "false";
-  fileStatus.textContent = "图片仅在本机预览";
+  $("#source-caption").textContent = "示例 · 原图";
+  status("#file-status", "PNG 或 JPG，最大 12 MB");
+  updateSource();
 });
 
-const startMeasure = document.querySelector("#start-measure");
-const endMeasure = document.querySelector("#end-measure");
-const rangeStatus = document.querySelector("#range-status");
-const recognitionScore = document.querySelector("#recognition-score");
+recognizeButton.addEventListener("click", () => {
+  updateSource();
+  useTool("#ocr-status", "正在识谱，请稍候…", async () => {
+    recognition = await (await post("recognize", imageFile, imageFile.type)).json();
+    $("#recognition-caption").textContent = "识谱预览 · 来自上传截图";
+    $("#route-label").hidden = false;
+    loadRoutes();
+    resetResult();
+    updateRange();
+    const rendered = await preview(recognition.musicxml, recognitionPages);
+    status("#ocr-status", rendered ? "已识谱，请核对音高、节奏和小节" : "已识谱，可在下方逐小节核对");
+  });
+});
 
-function updateRange() {
-  const start = Number(startMeasure.value);
-  const end = Number(endMeasure.value);
-  const count = end - start + 1;
-  const valid = count >= workRange.min && count <= workRange.max;
-  for (const select of [startMeasure, endMeasure]) {
-    select.setAttribute("aria-invalid", String(!valid));
-  }
-  rangeStatus.textContent = valid ? `已选 ${count} 小节` : `请选择 ${workRange.min}–${workRange.max} 小节`;
-  recognitionScore.setAttribute("aria-label", valid ? `六小节识谱示例，已选第 ${start} 至 ${end} 小节` : "六小节识谱示例，当前选段长度不符合要求");
-  paintScore(recognitionScore, { selected: valid ? { start, end } : undefined });
+generateButton.addEventListener("click", () => {
+  resetResult();
+  useTool("#generate-status", "正在生成原版指法…", async () => {
+    const { part, staff } = scores();
+    const { start, end } = range();
+    result = await (await post("generate", JSON.stringify({
+      musicxml: recognition.musicxml, part, staff, start, end,
+    }), "application/json")).json();
+    const output = result.parts[part];
+    const first = output.measures[start - 1].number || start;
+    const last = output.measures[end - 1].number || end;
+    $("#result-preview").hidden = false;
+    $("#result-caption").textContent = "原版指法 · 第 " + first + "–" + last + " 小节";
+    resultScore.hidden = true;
+    legendMark.hidden = true;
+    $("#result-note").textContent = "音符上方的 1–5 分别表示拇指到小指。下载保留完整乐谱。";
+    renderReview(resultReview, output, staff, start, end, true);
+    await preview(result.musicxml, resultPages);
+    status("#generate-status", "已生成原版指法");
+    status("#xml-status", "可下载");
+    status("#pdf-status", tools.export ? "可下载" : "MuseScore 未就绪");
+  });
+});
+
+function download(data, filename, type) {
+  const blob = new Blob([data], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-const resultButtons = [...document.querySelectorAll("[data-version]")];
-const resultScore = document.querySelector("#result-score");
-const resultCaption = document.querySelector("#result-caption");
-const resultNote = document.querySelector("#result-note");
-const legendMark = document.querySelector(".legend-mark");
+xmlButton.addEventListener("click", () => {
+  download(xmlBytes(result.musicxml), "piano-fingering.musicxml", "application/vnd.recordare.musicxml+xml");
+  status("#xml-status", "已发起 MusicXML 下载");
+});
+
+pdfButton.addEventListener("click", () => {
+  useTool("#pdf-status", "正在用 MuseScore 导出 PDF…", async () => {
+    const response = await post("pdf", xmlBytes(result.musicxml), "application/vnd.recordare.musicxml+xml");
+    download(await response.blob(), "piano-fingering.pdf", "application/pdf");
+    status("#pdf-status", "已发起 PDF 下载");
+  });
+});
 
 function showResult(version) {
   const beginner = version === "beginner";
   for (const button of resultButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.version === version));
   }
-  resultCaption.textContent = `示例 · ${beginner ? "初学者指法" : "原版指法"} · 第 2–5 小节`;
-  resultScore.setAttribute("aria-label", beginner ? "指法数字写在音符上方，第 5 小节末音上方的红圈标出拇指穿指" : "原版指法数字写在音符上方");
-  resultNote.textContent = beginner ? "红圈标记关键穿指，拇指从 3 指下方通过。" : "音符上方的 1–5 分别表示拇指到小指。";
+  resultScore.hidden = false;
+  $("#result-caption").textContent = "示例 · " + (beginner ? "初学者指法" : "原版指法") + " · 第 2–5 小节";
+  resultScore.setAttribute("aria-label", beginner ? "示例指法，红圈标记拇指穿指" : "原版指法示例");
+  $("#result-note").textContent = beginner ? "红圈标记关键穿指，拇指从 3 指下方通过。" : "音符上方的 1–5 分别表示拇指到小指。";
   legendMark.hidden = !beginner;
   paintScore(resultScore, { first: 2, last: 5, version });
 }
 
-for (const select of [startMeasure, endMeasure]) select.addEventListener("change", updateRange);
+routeSelect.addEventListener("change", () => {
+  loadMeasures();
+  resetResult();
+  updateRange();
+});
+for (const select of [startMeasure, endMeasure]) {
+  select.addEventListener("change", () => {
+    resetResult();
+    updateRange();
+  });
+}
 for (const button of resultButtons) button.addEventListener("click", () => showResult(button.dataset.version));
-paintScore(document.querySelector("#source-score"), { labels: false });
-updateRange();
-showResult("beginner");
+paintScore($("#source-score"), { labels: false });
+updateSource();
+
+if (location.protocol === "http:") {
+  request("status").then((response) => response.json()).then((available) => {
+    connected = true;
+    tools = available;
+    updateSource();
+  }).catch((error) => status("#ocr-status", error.message, true));
+}
