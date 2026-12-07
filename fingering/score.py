@@ -29,7 +29,7 @@ def _text(note: ET.Element, name: str, default: str) -> str:
 
 
 def load_line(source: Path, part: int, staff: int, voice: str | None,
-              start: int, end: int) -> Line:
+              start: int, end: int, respect_hand_markings: bool = False) -> Line:
     if source.suffix.lower() not in {".xml", ".musicxml"}:
         raise ValueError("输入应为未压缩的 .xml 或 .musicxml")
     if part < 0 or staff < 1 or not 0 <= start <= end:
@@ -61,6 +61,11 @@ def load_line(source: Path, part: int, staff: int, voice: str | None,
             raise ValueError(f"staff {staff} 上的声部为 {sorted(voices)}，请指定 --voice")
         voice = next(iter(voices))
     selected = {note for note in on_staff if _text(note, "voice", "1") == voice}
+    if respect_hand_markings:
+        from .hand_routing import note_hands
+
+        hands = note_hands(parts[part])
+        selected = {note for note in selected if hands[note] == "右"}
     if not selected:
         raise ValueError(f"staff {staff} 上找不到 voice {voice}")
 

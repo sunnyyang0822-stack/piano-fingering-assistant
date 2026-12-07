@@ -31,32 +31,43 @@ def main() -> int:
     parser.add_argument("--voice")
     parser.add_argument("--mode", choices=("original", "beginner"), default="original")
     parser.add_argument("--report", type=Path, help="逐小节对照与穿指位置 JSON")
+    parser.add_argument("--annotation-plan", type=Path, help="写回前的逐音指法与位置 JSON")
+    parser.add_argument("--respect-hand-markings", action="store_true", help="算法上下文仅使用右手音符")
     args = parser.parse_args()
     try:
         from .beginner import beginner_fingers, comparison, rest_opportunities
         from .score import load_line, original_fingers, write_finger
         from .crossing import mark_crossing
+        from .verification import annotation_plan
 
         paths = [args.input.resolve(), args.output.resolve()]
-        if args.report:
-            paths.append(args.report.resolve())
+        paths.extend(path.resolve() for path in (args.report, args.annotation_plan) if path)
         if len(set(paths)) != len(paths):
             raise ValueError("输入、输出和报告必须使用不同的文件路径")
         if args.output.suffix.lower() not in {".xml", ".musicxml"}:
             raise ValueError("输出路径须以 .xml 或 .musicxml 结尾")
-        line = load_line(args.input, args.part, args.staff, args.voice, args.start, args.end)
+        line = load_line(args.input, args.part, args.staff, args.voice, args.start, args.end,
+                         respect_hand_markings=args.respect_hand_markings)
         original = original_fingers(line, args.start, args.end)
         rests = rest_opportunities(line)
         fingers = beginner_fingers(line, original, rests) if args.mode == "beginner" else original
         measures = comparison(line, original, fingers, rests, args.mode)
         rows = [row for measure in measures for row in measure["notes"]]
+        route = {"mode": args.mode, "part": args.part, "staff": args.staff, "voice": line.voice,
+                 "start": args.start, "end": args.end}
+        if args.annotation_plan:
+            plan = annotation_plan(
+                line.score.tree.getroot(), line.target, fingers,
+                (row["beginner"]["crossing"] if args.mode == "beginner" else None for row in rows),
+            )
+            _atomic_write(args.annotation_plan, lambda path: path.write_text(
+                json.dumps({**route, "annotation_plan": plan}, ensure_ascii=False), encoding="utf-8"
+            ))
         for note, finger, row in zip(line.target, fingers, rows, strict=True):
             marker = write_finger(note, finger)
             if args.mode == "beginner":
                 mark_crossing(note.note21.notes[0], marker, row["beginner"]["crossing"])
 
-        route = {"mode": args.mode, "part": args.part, "staff": args.staff, "voice": line.voice,
-                 "start": args.start, "end": args.end}
         response = {"ok": True, "output": str(paths[1]), "notes": len(fingers), **route}
         if args.report:
             report = json.dumps({**route, "measures": measures}, ensure_ascii=False, indent=2)

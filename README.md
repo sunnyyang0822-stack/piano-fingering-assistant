@@ -27,6 +27,8 @@ py -3 -m venv .venv
 
 - **A · 识谱**：使用 [`omr/recognize.py`](omr/README.md) 识别单页 PNG/JPG。页面显示导出 XML 的实际小节编号，选段以 part 内从 1 开始的文档顺序表示。
 - **B · 指法**：将选段位置映射为实际小节号。用 [`python -m fingering`](baseline/omr-handoff.md) 传入 MusicXML、0 基 part、1 基 staff、voice、起止小节号和 `original` 或 `beginner`，保留 B 的原始输出。当前范围为右手谱表内的单声部旋律。
+- 双谱表默认上方右手、下方左手。识谱 MusicXML 中读取到的明确手别文字优先，包括 `R.H.`、`L.H.`、`m.d.`、`m.g.`、`m.s.` 及「右手」「左手」。带左手或手别冲突的片段不启用右手指法生成。
+- 页面「核对成功」表示后台逐音核对了算法指法和 MusicXML 写回。截图识别完成时显示「已识谱」。截图和识谱是否一致须有独立参考才能验证。
 - **PDF 与下载**：MusicXML 下载使用 B 的原始输出字节。MuseScore 先用 `MuseScore4.exe -o score.mscz score.musicxml` 导入这份原始 MusicXML，再用 `MuseScore4.exe -S print-a4.mss -o score.pdf score.mscz` 套用 A4 纸型。临时 MSCZ 会自动清理。如果 PDF 导出失败，仍可下载已生成的 MusicXML。排版预览使用同一纸型。
 
 ## 验收样例

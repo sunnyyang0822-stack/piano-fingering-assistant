@@ -128,8 +128,7 @@ const recognitionScore = $("#recognition-score");
 const resultScore = $("#result-score");
 const recognitionPages = $("#recognition-pages");
 const resultPages = $("#result-pages");
-const measureReview = $("#measure-review");
-const resultReview = $("#result-review");
+const crossingHints = $("#crossing-hints");
 const versions = $("#fingering-heading").closest(".step").querySelector(".result-options");
 const resultButtons = [...document.querySelectorAll("[data-version]")];
 const legendMark = $(".legend-mark");
@@ -171,13 +170,13 @@ function range() {
   const count = end - start + 1;
   const part = recognition?.parts[scores().part];
   const staff = scores().staff;
-  const notes = part?.measures.slice(start - 1, end).flatMap((measure) =>
-    measure.events.filter((note) => note.staff === staff)
-  );
+  const selected = part?.measures.slice(start - 1, end);
+  const hasAttack = selected?.some((measure) => measure.attack_staffs.includes(staff));
+  const mixedHands = selected?.some((measure) => measure.other_staffs.includes(staff));
   return {
-    start, end, count, notes,
+    start, end, count, mixedHands,
     valid: start > 0 && count >= workRange.min && count <= workRange.max &&
-      (!recognition || Boolean(notes?.some((note) => !["休止", "无定音"].includes(note.pitch)))),
+      (!recognition || (Boolean(hasAttack) && !mixedHands)),
   };
 }
 
@@ -233,42 +232,6 @@ function xmlBytes(value) {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 }
 
-const noteTypes = {
-  whole: "全音符", half: "二分", quarter: "四分", eighth: "八分",
-  "16th": "十六分", "32nd": "三十二分",
-};
-
-function noteLabel(note) {
-  const duration = noteTypes[note.type] || note.type || (note.duration ? "时值 " + note.duration : "");
-  const tie = [
-    note.tie.includes("stop") ? "延音续接" : "",
-    note.tie.includes("start") ? "延音起点" : "",
-  ].filter(Boolean);
-  return [
-    note.pitch, duration && duration + "附点".repeat(note.dots),
-    ...tie, note.finger.length ? "指法 " + note.finger.join("、") : "", ...note.crossing,
-  ].filter(Boolean).join(" · ");
-}
-
-function renderReview(target, part, staff, start, end, onlySelected = false) {
-  const list = document.createElement("ol");
-  list.className = "measure-review-list";
-  part.measures.forEach((measure, index) => {
-    const selected = index + 1 >= start && index + 1 <= end;
-    if (onlySelected && !selected) return;
-    const entry = document.createElement("li");
-    entry.dataset.selected = String(selected);
-    const label = document.createElement("strong");
-    label.textContent = "第 " + (measure.number || index + 1) + " 小节";
-    const notes = document.createElement("span");
-    notes.textContent = measure.events.filter((note) => note.staff === staff).map(noteLabel).join(" ｜ ") || "此谱表无音符";
-    entry.append(label, notes);
-    list.append(entry);
-  });
-  target.replaceChildren(list);
-  target.hidden = false;
-}
-
 async function preview(value, target) {
   target.replaceChildren();
   target.hidden = true;
@@ -291,7 +254,7 @@ async function preview(value, target) {
 }
 
 function updateRange() {
-  const { start, end, count, valid } = range();
+  const { start, end, count, valid, mixedHands } = range();
   for (const select of [startMeasure, endMeasure]) {
     select.setAttribute("aria-invalid", String((recognition || !imageFile) && !valid));
   }
@@ -299,9 +262,9 @@ function updateRange() {
     status("#range-status", valid ? "已选 " + count + " 小节" : "请选择连续的 4–8 小节");
     paintScore(recognitionScore, { selected: valid ? { start, end } : undefined });
   } else if (recognition) {
-    status("#range-status", valid ? "已选 " + count + " 小节" : "请选择含音符的连续 4–8 小节", !valid);
-    const { part, staff } = scores();
-    renderReview(measureReview, recognition.parts[part], staff, start, end);
+    const message = mixedHands ? "选段含左手或手别不明确的音符" :
+      valid ? "已选 " + count + " 小节" : "请选择含右手音符的连续 4–8 小节";
+    status("#range-status", message, !valid);
   } else {
     status("#range-status", "识谱完成后可选段");
   }
@@ -311,8 +274,8 @@ function updateRange() {
 function resetResult() {
   result = undefined;
   $("#result-preview").hidden = Boolean(imageFile);
-  resultReview.hidden = resultPages.hidden = true;
-  resultReview.replaceChildren();
+  crossingHints.hidden = resultPages.hidden = true;
+  crossingHints.replaceChildren();
   resultPages.replaceChildren();
   status("#pdf-status", !tools.export && connected ? "MuseScore 未就绪" : "请先生成指法");
   status("#xml-status", "请先生成指法");
@@ -321,12 +284,15 @@ function resetResult() {
 
 function loadRoutes() {
   const options = recognition.parts.flatMap((part) =>
-    Object.entries(part.staffs).map(([staff, voices]) =>
-      [part.index + ":" + staff, part.name + " · 谱表 " + staff + " · 声部 " + voices.join("、")]
-    )
+    Object.entries(part.staffs).map(([staff, voices]) => {
+      const clef = { G: "高音", F: "低音", C: "中音" }[part.clefs[staff]];
+      const name = (clef || "") + "谱表 " + staff;
+      return [part.index + ":" + staff, part.name + " · " + name + " · 声部 " + voices.join("、")];
+    })
   );
   selectOptions(routeSelect, options, options[0]?.[0]);
-  loadMeasures();
+  if (options.length) loadMeasures();
+  return Boolean(options.length);
 }
 
 function loadMeasures() {
@@ -339,9 +305,8 @@ function loadMeasures() {
 function updateSource() {
   recognition = undefined;
   recognitionScore.hidden = Boolean(imageFile);
-  recognitionPages.hidden = measureReview.hidden = true;
+  recognitionPages.hidden = true;
   recognitionPages.replaceChildren();
-  measureReview.replaceChildren();
   $("#route-label").hidden = true;
   $("#example-note").hidden = Boolean(imageFile);
   versions.setAttribute("aria-label", imageFile ? "选择指法算法" : "切换指法示例");
@@ -422,12 +387,14 @@ recognizeButton.addEventListener("click", () => {
   useTool("#ocr-status", "正在识谱，请稍候…", async () => {
     recognition = await (await post("recognize", imageFile, imageFile.type)).json();
     $("#recognition-caption").textContent = "识谱预览 · 来自上传截图";
-    $("#route-label").hidden = false;
-    loadRoutes();
+    const hasRoute = loadRoutes();
+    $("#route-label").hidden = !hasRoute;
     resetResult();
     updateRange();
     const rendered = await preview(recognition.musicxml, recognitionPages);
-    status("#ocr-status", rendered ? "已识谱，请核对音高、节奏和小节" : "已识谱，可在下方逐小节核对");
+    const message = !hasRoute ? "已识谱，未找到可选的右手谱表" :
+      rendered ? "已识谱" : "已识谱，暂无法显示预览";
+    status("#ocr-status", message, !hasRoute || !rendered);
   });
 });
 
@@ -437,10 +404,12 @@ function generateSelectedMode() {
   useTool("#generate-status", "正在生成" + label + "…", async () => {
     const { part, staff } = scores();
     const { start, end } = range();
-    result = await (await post("generate", JSON.stringify({
+    const generated = await (await post("generate", JSON.stringify({
       musicxml: recognition.musicxml, part, staff, start, end, mode,
     }), "application/json")).json();
-    const output = result.parts[part];
+    if (generated.verified !== true) throw new Error("指法核对未完成，请重试。");
+    result = generated;
+    const output = recognition.parts[part];
     const first = output.measures[start - 1].number || start;
     const last = output.measures[end - 1].number || end;
     $("#result-preview").hidden = false;
@@ -448,9 +417,15 @@ function generateSelectedMode() {
     resultScore.hidden = true;
     legendMark.hidden = true;
     $("#result-note").textContent = "音符上方的 1–5 分别表示拇指到小指。下载保留完整乐谱。";
-    renderReview(resultReview, output, staff, start, end, true);
-    await preview(result.musicxml, resultPages);
-    status("#generate-status", "已生成" + label);
+    crossingHints.replaceChildren(...result.crossingHints.map((hint) => {
+      const entry = document.createElement("li");
+      entry.textContent = hint;
+      return entry;
+    }));
+    crossingHints.hidden = !result.crossingHints.length;
+    const rendered = await preview(result.musicxml, resultPages);
+    if (!rendered) $("#result-note").textContent = "暂无法显示带指法的乐谱预览。";
+    status("#generate-status", "核对成功");
     status("#xml-status", "可下载");
     status("#pdf-status", tools.export ? "可下载" : "MuseScore 未就绪");
   });

@@ -50,7 +50,7 @@
       <section class="step" aria-labelledby="recognition-heading">
         <header class="step-heading">
           <span class="step-number" aria-hidden="true">02</span>
-          <div><h2 id="recognition-heading">预览识谱并选段</h2><p>先核对谱面，再选择要练习的小节。</p></div>
+          <div><h2 id="recognition-heading">预览识谱并选段</h2><p>识谱完成后选择要练习的小节。</p></div>
         </header>
         <div class="action-line">
           <button class="button" id="recognize" type="button" disabled aria-describedby="ocr-status">开始识谱</button>
@@ -60,7 +60,6 @@
           <figcaption id="recognition-caption">示例 · 识谱预览</figcaption>
           <div class="score-scroll"><canvas id="recognition-score" width="600" height="94" role="img" aria-label="固定示例的六个小节，高亮表示示例选段"></canvas></div>
           <div class="score-pages" id="recognition-pages" hidden></div>
-          <div id="measure-review" hidden></div>
         </figure>
         <fieldset class="measure-range">
           <legend id="range-legend">示例选段</legend>
@@ -90,7 +89,7 @@
           <figcaption id="result-caption">示例 · 原版指法 · 第 2–5 小节</figcaption>
           <div class="score-scroll"><canvas id="result-score" width="600" height="102" role="img" aria-describedby="result-legend"></canvas></div>
           <div class="score-pages" id="result-pages" hidden></div>
-          <div id="result-review" hidden></div>
+          <ul id="crossing-hints" class="crossing-hints" aria-label="穿指提示" hidden></ul>
           <p class="result-legend" id="result-legend"><span class="legend-mark" aria-hidden="true"></span><span id="result-note">红圈标记关键穿指，拇指从 3 指下方通过。</span></p>
         </figure>
         <p class="preview-note" id="example-note">上传并识谱后，可为自己的乐谱切换两种指法。</p>

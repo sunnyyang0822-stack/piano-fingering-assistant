@@ -2,9 +2,6 @@
 
 from xml.etree import ElementTree as ET
 
-from pianoplayer.musicxml_io import _children, _qname
-
-
 CROSSING_LABELS = {
     "thumb_under": "拇指穿过",
     "finger_over_thumb": "其他手指跨过拇指",
@@ -12,6 +9,8 @@ CROSSING_LABELS = {
 
 
 def mark_crossing(note: ET.Element, fingering: ET.Element, crossing: str | None) -> None:
+    from pianoplayer.musicxml_io import _children, _qname
+
     for notation in _children(note, "notations"):
         for technical in _children(notation, "technical"):
             for previous in _children(technical, "other-technical"):
