@@ -18,13 +18,15 @@ import xml.etree.ElementTree as ET
 
 from omr.recognize import recognize as recognize_score
 from fingering.hand_routing import note_hands
-from fingering.verification import is_attack, note_positions, verify_writeback, written_marks
+from fingering.verification import is_attack, note_positions, verify_manifest, verify_writeback, written_marks
+from fingering_routes import MODES, SELECTIONS, candidate_routes, resolve_route
 
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 12 * 1024 * 1024
 MAX_XML = 4 * 1024 * 1024
 TOOL_SLOTS = BoundedSemaphore(1)
+ENGINE_HANDS = {"right": MODES, "left": MODES}
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -119,6 +121,7 @@ def score_parts(score):
             "measures": event_rows,
             "staffs": {key: sorted(value) for key, value in staffs.items()},
             "clefs": clefs,
+            "routes": candidate_routes(part, measures),
         })
     return parts
 
@@ -170,82 +173,95 @@ def recognize(executable, image, work):
     raise WorkflowError(messages.get(code, "识谱失败。请使用清晰、正向、白底的单页截图。"))
 
 
-def target_notes(score, part, staff, start, end):
-    measures = score.findall("part")[part].findall("measure")
-    return [
-        note for measure in measures[start - 1:end] for note in measure.findall("note")
-        if note.findtext("staff", "1") == staff
-    ]
-
-
-def generate(executable, data, payload, work):
-    score = score_tree(data)
-    try:
-        part, start, end = (payload[key] for key in ("part", "start", "end"))
-        staff = str(payload["staff"])
-    except KeyError as error:
-        raise WorkflowError("请选择右手谱表和小节范围。") from error
-    parts = score.findall("part")
+def generation_request(score, payload):
+    start, end = payload.get("start"), payload.get("end")
     mode = payload.get("mode", "original")
-    if mode not in ("original", "beginner"):
-        raise WorkflowError("请选择原版指法或初学者指法。")
-    if not all(type(value) is int for value in (part, start, end)) or not 0 <= part < len(parts):
-        raise WorkflowError("右手声部或小节范围无效。")
-    measures = parts[part].findall("measure")
-    if not 1 <= start <= end <= len(measures) or not 4 <= end - start + 1 <= 8:
+    selection = payload.get("hand", "right")
+    if mode not in MODES or not isinstance(selection, str) or selection not in SELECTIONS:
+        raise WorkflowError("请选择有效的手别和指法版本。")
+    if not all(type(value) is int for value in (start, end)) or start < 1 or not 4 <= end - start + 1 <= 8:
         raise WorkflowError("请选择连续的 4–8 小节。")
-    # PianoPlayer uses printed numeric measure numbers for -s rather than positions.
-    labels = [measure.get("number", "") for measure in measures]
+    hands = SELECTIONS[selection]
+    if any(mode not in ENGINE_HANDS.get(hand, ()) for hand in hands):
+        raise WorkflowError("所选手别的此版本暂未接入。")
+    submitted = payload.get("routes")
+    if submitted is None and selection == "right":
+        submitted = {"right": payload}
+    if not isinstance(submitted, dict) or set(submitted) != set(hands):
+        raise WorkflowError("请选择对应的谱表和声部。")
+    parts = score.findall("part")
     try:
-        numbers = [int(label) for label in labels]
-    except ValueError:
-        raise WorkflowError("原版需要连续的数字小节编号。") from None
-    if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
-        raise WorkflowError("需要连续的数字小节编号，请换一张截图。")
-    notes = target_notes(score, part, staff, start, end)
-    if not staff.isascii() or not staff.isdigit() or int(staff) < 1 or not notes:
-        raise WorkflowError("所选小节中没有该谱表的音符。")
-    hands = note_hands(parts[part])
-    if any(hands[note] != "右" for note in notes if is_attack(note)):
-        raise WorkflowError("选段含左手或手别不明确的音符，请选择右手片段。")
-    staff_notes = target_notes(score, part, staff, 1, len(measures))
-    voices = {note.findtext("voice", "1") for note in staff_notes}
-    if len(voices) != 1 or any(
-        note.find("chord") is not None or note.find("unpitched") is not None for note in notes
-    ):
-        raise WorkflowError("原版工作流需要右手单声部旋律，请选择符合范围的谱表和选段。")
+        routes = [resolve_route(parts, submitted[hand], hand, start, end) for hand in hands]
+    except (ValueError, ArithmeticError) as error:
+        raise WorkflowError(str(error)) from error
+    if len(routes) == 2:
+        right, left = routes
+        if right.lane == left.lane:
+            raise WorkflowError("请为两手选择不同的声部。")
+        if right.numbers != left.numbers:
+            raise WorkflowError("请选择小节编号一致的左右手声部。")
+    return start, end, mode, routes
+
+
+def generate(executable, before, payload, work, prepared=None):
+    start, end, mode, routes = prepared or generation_request(score_tree(before), payload)
+    primary = routes[0]
+    both = len(routes) == 2
+    hand = "both" if both else primary.hand
+    label = "双手" if both else primary.label
     source, output = work / "source.musicxml", work / "fingering.musicxml"
     report = work / "fingering-report.json"
-    voice = next(iter(voices))
-    source.write_bytes(data)
-    message = "无法生成指法，请检查右手谱表和小节范围后重试。"
-    run(executable, ["-m", "fingering", source, "--part", part, "--staff", staff,
-                     "--voice", voice, "--start", numbers[start - 1],
-                     "--end", numbers[end - 1], "--mode", mode, "--output", output,
-                     "--annotation-plan", report, "--respect-hand-markings"], message)
+    source.write_bytes(before)
+    message = f"{label}指法生成失败，请重新选择片段。"
+    args = ["-m", "fingering", source, "--start", primary.numbers[0], "--end", primary.numbers[-1],
+            "--mode", mode, "--output", output, "--annotation-plan", report,
+            "--respect-hand-markings"]
+    if hand != "right":
+        args.extend(("--hand", hand))
+    for route in routes:
+        prefix = route.hand + "-" if both else ""
+        args.extend((f"--{prefix}part", route.part, f"--{prefix}staff", route.staff,
+                     f"--{prefix}voice", route.voice))
+    run(executable, args, message)
     try:
         result = output.read_bytes()
         manifest = json.loads(report.read_text(encoding="utf-8"))
-        route = {"part": part, "staff": int(staff), "voice": voice, "start": numbers[start - 1],
-                 "end": numbers[end - 1], "mode": mode}
-        if any(manifest.get(key) != value for key, value in route.items()):
-            raise ValueError("algorithm report route or mode differs from the request")
-        verify_writeback(score, score_tree(result), manifest["annotation_plan"],
-                         part, staff, voice, start, end, mode)
+        identity = {"start": primary.numbers[0], "end": primary.numbers[-1], "mode": mode}
+        if (manifest.get("hand", "right") != hand
+                or any(manifest.get(key) != value for key, value in identity.items())):
+            raise ValueError("algorithm report route, hand or mode differs from the request")
+        entries = manifest["hands"] if both else {hand: manifest}
+        if set(entries) != {route.hand for route in routes}:
+            raise ValueError("algorithm report hands differ from the request")
+        for route in routes:
+            entry = entries[route.hand]
+            if (entry.get("part"), entry.get("staff"), entry.get("voice")) != (
+                route.part, int(route.staff), route.voice,
+            ):
+                raise ValueError(f"{route.label} algorithm report lane differs from the request")
+        original, written = score_tree(before), score_tree(result)
+        if both:
+            verify_manifest(original, written, manifest)
+        else:
+            verify_writeback(original, written, manifest["annotation_plan"], *primary.lane, start, end, mode)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError, WorkflowError) as error:
-        print(f"指法逐音核对失败: {error}", flush=True)
-        raise WorkflowError("指法核对未通过，请重试。") from None
+        print(f"{label}指法逐音核对失败: {error}", flush=True)
+        if hand == "right":
+            raise WorkflowError("指法核对未通过，请重试。") from None
+        raise WorkflowError(f"{label}指法核对未通过，请重试。") from None
     return result
 
 
-def crossing_hints(score, part, staff, start, end):
+def crossing_hints(score, routes, start, end):
+    labels = {route.lane: route.label for route in routes}
     hints = []
     for position, note in note_positions(score).items():
-        if position[:2] != (part, str(staff)) or not start <= position[3] <= end or not is_attack(note):
+        if position[:3] not in labels or not start <= position[3] <= end or not is_attack(note):
             continue
         _, crossings = written_marks(note)
         for label in crossings:
-            hints.append(f"第 {position[4]} 小节 · {note.findtext('pitch/step')}{note.findtext('pitch/octave')} · {label}")
+            pitch = note.findtext("pitch/step") + note.findtext("pitch/octave")
+            hints.append(f"{labels[position[:3]]} · 第 {position[4]} 小节 · {pitch} · {label}")
     return hints
 
 
@@ -301,7 +317,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         if path == "/api/status":
-            self.send_json({"app": "piano-fingering-assistant", **{key: bool(value) for key, value in tools().items()}})
+            available = tools()
+            self.send_json({"app": "piano-fingering-assistant",
+                            **{key: bool(value) for key, value in available.items()},
+                            "fingeringModes": ENGINE_HANDS if available["generate"] else {}})
         elif path in STATIC:
             filename, mime = STATIC[path]
             self.respond((ROOT / filename).read_bytes(), mime)
@@ -318,6 +337,8 @@ class Handler(BaseHTTPRequestHandler):
         if not TOOL_SLOTS.acquire(blocking=False):
             self.send_json({"error": "本机正在处理另一项谱面任务，请稍后重试。"}, 409)
             return
+        code = 200
+        document = None
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= MAX_BODY:
@@ -328,30 +349,39 @@ class Handler(BaseHTTPRequestHandler):
                 work = Path(scratch)
                 if self.path == "/api/recognize":
                     data = recognize(available["recognize"], body, work)
-                    self.send_json({"musicxml": encode(data), "parts": score_parts(score_tree(data))})
+                    response = {"musicxml": encode(data), "parts": score_parts(score_tree(data))}
                 elif self.path == "/api/generate":
                     payload = json.loads(body)
                     if not isinstance(payload, dict):
                         raise WorkflowError("无效的指法请求。")
-                    data = generate(available["generate"], decode_score(payload), payload, work)
-                    hints = crossing_hints(score_tree(data), payload["part"], payload["staff"],
-                                           payload["start"], payload["end"]) if payload.get("mode") == "beginner" else []
-                    self.send_json({"musicxml": encode(data), "verified": True, "crossingHints": hints})
+                    source = decode_score(payload)
+                    prepared = generation_request(score_tree(source), payload)
+                    start, end, mode, routes = prepared
+                    data = generate(available["generate"], source, payload, work, prepared)
+                    hints = crossing_hints(score_tree(data), routes, start, end) if mode == "beginner" else []
+                    response = {"musicxml": encode(data), "verified": True, "crossingHints": hints}
                 elif self.path == "/api/preview":
-                    self.send_json({"pages": render(available["export"], body, work, preview=True)})
+                    response = {"pages": render(available["export"], body, work, preview=True)}
                 else:
-                    self.respond(render(available["export"], body, work), "application/pdf")
+                    document = render(available["export"], body, work)
         except WorkflowError as error:
-            self.send_json({"error": str(error)}, 422)
+            code, response = 422, {"error": str(error)}
         except (ValueError, UnicodeError):
-            self.send_json({"error": "请求内容无法读取，请重新选择文件。"}, 400)
+            code, response = 400, {"error": "请求内容无法读取，请重新选择文件。"}
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            return
         except OSError as error:
             print(error, flush=True)
-            self.send_json({"error": "无法读写本机临时文件，请检查磁盘权限和可用空间。"}, 500)
+            code, response = 500, {"error": "无法读写本机临时文件，请检查磁盘权限和可用空间。"}
         finally:
             TOOL_SLOTS.release()
+        try:
+            if code == 200 and document is not None:
+                self.respond(document, "application/pdf")
+            else:
+                self.send_json(response, code)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 if __name__ == "__main__":

@@ -124,6 +124,10 @@ sourceSample.after(userPreview);
 const startMeasure = $("#start-measure");
 const endMeasure = $("#end-measure");
 const routeSelect = $("#route");
+const leftRouteSelect = $("#left-route");
+const handSelect = $("#hand");
+const handRoutes = { right: routeSelect, left: leftRouteSelect };
+const handLabels = { right: "右手", left: "左手", both: "双手" };
 const recognitionScore = $("#recognition-score");
 const resultScore = $("#result-score");
 const recognitionPages = $("#recognition-pages");
@@ -159,25 +163,50 @@ function selectOptions(select, options, selected) {
   select.value = String(selected);
 }
 
-function scores() {
-  const [part, staff] = routeSelect.value.split(":");
-  return { part: Number(part), staff };
+function selectedHands() {
+  return handSelect.value === "both" ? ["right", "left"] : [handSelect.value];
+}
+
+function readyFor(hands, version) {
+  return hands.every((hand) => tools.fingeringModes?.[hand]?.includes(version));
+}
+
+function selectedRoute(hand) {
+  const value = handRoutes[hand].value;
+  if (!recognition || !value) return undefined;
+  const [part, route] = value.split(":").map(Number);
+  return { part, ...recognition.parts[part].routes[route] };
 }
 
 function range() {
   const start = Number(startMeasure.value);
   const end = Number(endMeasure.value);
   const count = end - start + 1;
-  const part = recognition?.parts[scores().part];
-  const staff = scores().staff;
-  const selected = part?.measures.slice(start - 1, end);
-  const hasAttack = selected?.some((measure) => measure.attack_staffs.includes(staff));
-  const mixedHands = selected?.some((measure) => measure.other_staffs.includes(staff));
-  return {
-    start, end, count, mixedHands,
-    valid: start > 0 && count >= workRange.min && count <= workRange.max &&
-      (!recognition || (Boolean(hasAttack) && !mixedHands)),
-  };
+  let problem = start < 1 || count < workRange.min || count > workRange.max ? "请选择连续的 4–8 小节" : "";
+  const hands = selectedHands();
+  const routes = hands.map(selectedRoute);
+  if (recognition) {
+    const missing = hands.find((hand, index) => !routes[index]);
+    if (missing) problem = "请选择" + handLabels[missing] + "谱表与声部";
+    if (!problem) {
+      const [first, second] = routes;
+      if (second && first.part === second.part && first.staff === second.staff && first.voice === second.voice) {
+        problem = "请为两手选择不同的谱表或声部";
+      }
+      const measures = (route) => recognition.parts[route.part].measures.slice(start - 1, end);
+      if (!problem && second && measures(first).map((item) => item.number).join() !== measures(second).map((item) => item.number).join()) {
+        problem = "请选择小节编号一致的左右手声部";
+      }
+      for (const route of routes) {
+        const activity = route.activity.slice(start - 1, end);
+        if (activity.length !== count || !activity.some((value) => value & 1) || activity.some((value) => value & 6)) {
+          problem = handLabels[route.hand] + "选段须有起音，且为同一手的单声部";
+          break;
+        }
+      }
+    }
+  }
+  return { start, end, count, routes, problem, valid: !problem };
 }
 
 function syncControls() {
@@ -186,13 +215,18 @@ function syncControls() {
   sheetFile.disabled = busy;
   showSample.disabled = busy;
   recognizeButton.disabled = waiting || !imageFile || !tools.recognize;
-  generateButton.disabled = waiting || !recognition || !tools.generate || !range().valid;
+  generateButton.disabled = waiting || !recognition || !readyFor(selectedHands(), mode) || !range().valid;
   pdfButton.disabled = waiting || !result || !tools.export;
   xmlButton.disabled = waiting || !result;
-  routeSelect.disabled = waiting;
+  handSelect.disabled = waiting || !recognition;
+  for (const [hand, input] of Object.entries(handRoutes)) input.disabled = waiting || !selectedHands().includes(hand);
+  for (const option of handSelect.options) {
+    const hands = option.value === "both" ? ["right", "left"] : [option.value];
+    option.disabled = !readyFor(hands, mode);
+  }
   startMeasure.disabled = endMeasure.disabled = waiting || (!recognition && !example);
   for (const button of resultButtons) {
-    button.disabled = waiting || (!example && (!recognition || !tools.generate));
+    button.disabled = waiting || (!example && (!recognition || !readyFor(selectedHands(), button.dataset.version)));
   }
 }
 
@@ -254,7 +288,7 @@ async function preview(value, target) {
 }
 
 function updateRange() {
-  const { start, end, count, valid, mixedHands } = range();
+  const { start, end, count, valid, problem } = range();
   for (const select of [startMeasure, endMeasure]) {
     select.setAttribute("aria-invalid", String((recognition || !imageFile) && !valid));
   }
@@ -262,9 +296,7 @@ function updateRange() {
     status("#range-status", valid ? "已选 " + count + " 小节" : "请选择连续的 4–8 小节");
     paintScore(recognitionScore, { selected: valid ? { start, end } : undefined });
   } else if (recognition) {
-    const message = mixedHands ? "选段含左手或手别不明确的音符" :
-      valid ? "已选 " + count + " 小节" : "请选择含右手音符的连续 4–8 小节";
-    status("#range-status", message, !valid);
+    status("#range-status", valid ? "已选 " + count + " 小节" : problem, !valid);
   } else {
     status("#range-status", "识谱完成后可选段");
   }
@@ -283,23 +315,31 @@ function resetResult() {
 }
 
 function loadRoutes() {
-  const options = recognition.parts.flatMap((part) =>
-    Object.entries(part.staffs).map(([staff, voices]) => {
-      const clef = { G: "高音", F: "低音", C: "中音" }[part.clefs[staff]];
-      const name = (clef || "") + "谱表 " + staff;
-      return [part.index + ":" + staff, part.name + " · " + name + " · 声部 " + voices.join("、")];
-    })
-  );
-  selectOptions(routeSelect, options, options[0]?.[0]);
-  if (options.length) loadMeasures();
-  return Boolean(options.length);
+  for (const [hand, input] of Object.entries(handRoutes)) {
+    const options = recognition.parts.flatMap((part) =>
+      part.routes.flatMap((route, index) => {
+        if (route.hand !== hand) return [];
+        const clef = { G: "高音", F: "低音", C: "中音" }[part.clefs[route.staff]];
+        const name = (clef || "") + "谱表 " + route.staff;
+        return [[part.index + ":" + index, part.name + " · " + name + " · 声部 " + route.voice]];
+      })
+    );
+    const current = options.some(([value]) => value === input.value) ? input.value : "";
+    selectOptions(input, options.length === 1 ? options : [["", "请选择"], ...options],
+                  options.length === 1 ? options[0][0] : current);
+    input.closest("label").hidden = !selectedHands().includes(hand);
+  }
+  loadMeasures();
 }
 
 function loadMeasures() {
-  const part = recognition.parts[scores().part];
+  const partIndex = selectedHands().map(selectedRoute).find(Boolean)?.part ?? 0;
+  const part = recognition.parts[partIndex];
   const options = part.measures.map((measure, index) => [index + 1, measure.number || index + 1]);
-  selectOptions(startMeasure, options, 1);
-  selectOptions(endMeasure, options, Math.min(options.length, 4));
+  const previousStart = Number(startMeasure.value);
+  const previousEnd = Number(endMeasure.value);
+  selectOptions(startMeasure, options, previousStart > 0 && previousStart <= options.length ? previousStart : 1);
+  selectOptions(endMeasure, options, previousEnd > 0 && previousEnd <= options.length ? previousEnd : Math.min(options.length, 4));
 }
 
 function updateSource() {
@@ -308,6 +348,10 @@ function updateSource() {
   recognitionPages.hidden = true;
   recognitionPages.replaceChildren();
   $("#route-label").hidden = true;
+  $("#left-route-label").hidden = true;
+  $("#hand-label").hidden = true;
+  handSelect.value = "right";
+  for (const input of Object.values(handRoutes)) input.replaceChildren();
   $("#example-note").hidden = Boolean(imageFile);
   versions.setAttribute("aria-label", imageFile ? "选择指法算法" : "切换指法示例");
   if (imageFile) selectMode(mode);
@@ -387,36 +431,35 @@ recognizeButton.addEventListener("click", () => {
   useTool("#ocr-status", "正在识谱，请稍候…", async () => {
     recognition = await (await post("recognize", imageFile, imageFile.type)).json();
     $("#recognition-caption").textContent = "识谱预览 · 来自上传截图";
-    const hasRoute = loadRoutes();
-    $("#route-label").hidden = !hasRoute;
+    $("#hand-label").hidden = false;
+    loadRoutes();
     resetResult();
     updateRange();
     const rendered = await preview(recognition.musicxml, recognitionPages);
-    const message = !hasRoute ? "已识谱，未找到可选的右手谱表" :
-      rendered ? "已识谱" : "已识谱，暂无法显示预览";
-    status("#ocr-status", message, !hasRoute || !rendered);
+    status("#ocr-status", rendered ? "已识谱" : "已识谱，暂无法显示预览", !rendered);
   });
 });
 
 function generateSelectedMode() {
   resetResult();
+  const selection = handSelect.value;
   const label = mode === "beginner" ? "初学者指法" : "原版指法";
-  useTool("#generate-status", "正在生成" + label + "…", async () => {
-    const { part, staff } = scores();
-    const { start, end } = range();
+  useTool("#generate-status", "正在生成" + handLabels[selection] + label + "…", async () => {
+    const { start, end, routes } = range();
+    const selected = Object.fromEntries(routes.map(({ hand, part, staff, voice }) => [hand, { part, staff, voice }]));
     const generated = await (await post("generate", JSON.stringify({
-      musicxml: recognition.musicxml, part, staff, start, end, mode,
+      musicxml: recognition.musicxml, hand: selection, routes: selected, start, end, mode,
     }), "application/json")).json();
     if (generated.verified !== true) throw new Error("指法核对未完成，请重试。");
     result = generated;
-    const output = recognition.parts[part];
+    const output = recognition.parts[routes[0].part];
     const first = output.measures[start - 1].number || start;
     const last = output.measures[end - 1].number || end;
     $("#result-preview").hidden = false;
-    $("#result-caption").textContent = label + " · 第 " + first + "–" + last + " 小节";
+    $("#result-caption").textContent = handLabels[selection] + " " + label + " · 第 " + first + "–" + last + " 小节";
     resultScore.hidden = true;
     legendMark.hidden = true;
-    $("#result-note").textContent = "音符上方的 1–5 分别表示拇指到小指。下载保留完整乐谱。";
+    $("#result-note").textContent = "音符旁的 1–5 分别表示拇指到小指。下载保留完整乐谱。";
     crossingHints.replaceChildren(...result.crossingHints.map((hint) => {
       const entry = document.createElement("li");
       entry.textContent = hint;
@@ -457,7 +500,9 @@ pdfButton.addEventListener("click", () => {
 });
 
 function downloadName(extension) {
-  return (mode === "beginner" ? "piano-fingering-beginner." : "piano-fingering.") + extension;
+  const hand = handSelect.value === "right" ? "" : "-" + handSelect.value;
+  const version = mode === "beginner" ? "-beginner" : "";
+  return "piano-fingering" + hand + version + "." + extension;
 }
 
 function selectMode(version) {
@@ -477,11 +522,18 @@ function showResult(version) {
   paintScore(resultScore, { first: 2, last: 5, version });
 }
 
-routeSelect.addEventListener("change", () => {
-  loadMeasures();
+handSelect.addEventListener("change", () => {
+  loadRoutes();
   resetResult();
   updateRange();
 });
+for (const input of Object.values(handRoutes)) {
+  input.addEventListener("change", () => {
+    loadMeasures();
+    resetResult();
+    updateRange();
+  });
+}
 for (const select of [startMeasure, endMeasure]) {
   select.addEventListener("change", () => {
     resetResult();

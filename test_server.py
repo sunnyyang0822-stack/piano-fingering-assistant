@@ -114,6 +114,69 @@ class GenerationVerificationTest(unittest.TestCase):
         run.assert_not_called()
 
 
+class HandSelectionTest(unittest.TestCase):
+    routes = {
+        "right": {"part": 0, "staff": "1", "voice": "1"},
+        "left": {"part": 0, "staff": "2", "voice": "5"},
+    }
+
+    def request(self, hand, mode="original", routes=None):
+        return {"hand": hand, "mode": mode, "start": 2, "end": 5,
+                "routes": routes or {name: value for name, value in self.routes.items()
+                                     if hand in (name, "both")}}
+
+    def generate(self, request):
+        with TemporaryDirectory() as directory:
+            return server.generate(sys.executable, FIXTURE.read_bytes(), request, Path(directory))
+
+    def test_missing_mode_is_rejected_before_invocation(self):
+        with patch.object(server, "ENGINE_HANDS", {"right": ("original", "beginner")}), patch.object(server, "run") as run:
+            with self.assertRaisesRegex(server.WorkflowError, "暂未接入"):
+                self.generate(self.request("both"))
+        run.assert_not_called()
+
+    def test_single_staff_can_explicitly_select_left(self):
+        score = ET.parse(FIXTURE).getroot()
+        for measure in score.findall("part/measure"):
+            for element in list(measure):
+                if element.tag == "backup" or element.findtext("staff") == "2":
+                    measure.remove(element)
+            attributes = measure.find("attributes")
+            if attributes is not None:
+                for element in list(attributes):
+                    if element.tag == "staves" or (element.tag == "clef" and element.get("number") == "2"):
+                        attributes.remove(element)
+        with patch.object(server, "ENGINE_HANDS", {"left": ("original",)}):
+            _, _, _, routes = server.generation_request(
+                score, self.request("left", routes={"left": self.routes["right"]}),
+            )
+        self.assertEqual(routes[0].lane, (0, "1", "1"))
+
+    def test_both_versions_equal_single_hand_union(self):
+        for mode in ("original", "beginner"):
+            with self.subTest(mode=mode):
+                scores = {hand: note_positions(ET.fromstring(self.generate(self.request(hand, mode))))
+                          for hand in ("right", "left", "both")}
+                both = scores["both"]
+                for position in both:
+                    hand = "right" if position[1] == "1" else "left"
+                    self.assertEqual(both[position].findtext(FINGER), scores[hand][position].findtext(FINGER))
+                self.assertEqual(sum(note.find(FINGER) is not None for note in both.values()), 16)
+                self.assertIsNone(both[(0, "1", "1", 4, "4", "0", 1)].find(FINGER))
+
+    def test_reject_relabelled_hand_manifest(self):
+        def corrupt(executable, arguments, message):
+            run(executable, arguments, message)
+            report = Path(arguments[arguments.index("--annotation-plan") + 1])
+            contents = report.read_text(encoding="utf-8")
+            report.write_text(contents.replace('"left":', '"other":', 1), encoding="utf-8")
+
+        run = server.run
+        with patch.object(server, "run", side_effect=corrupt), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(server.WorkflowError, "双手指法核对未通过"):
+                self.generate(self.request("both"))
+
+
 def add_finger(note):
     notation = note.find("notations")
     if notation is None:

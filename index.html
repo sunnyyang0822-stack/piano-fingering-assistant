@@ -21,7 +21,7 @@
         <h1>从乐谱截图到指法练习谱</h1>
         <p>上传一页乐谱，选出想练的几小节，再查看指法标注。</p>
       </div>
-      <div class="scope"><strong>4–8</strong><span>小节<br>右手单声部</span></div>
+      <div class="scope"><strong>4–8</strong><span>小节<br>每手单声部</span></div>
     </div>
 
     <div class="workflow">
@@ -63,7 +63,15 @@
         </figure>
         <fieldset class="measure-range">
           <legend id="range-legend">示例选段</legend>
-          <label id="route-label" hidden>右手谱表 <select id="route" aria-describedby="range-status"></select></label>
+          <label id="hand-label" hidden>练习手别
+            <select id="hand" aria-describedby="range-status">
+              <option value="right">仅右手</option>
+              <option value="left" disabled>仅左手</option>
+              <option value="both" disabled>双手</option>
+            </select>
+          </label>
+          <label id="route-label" hidden>右手谱表与声部 <select class="staff-route" id="route" aria-describedby="range-status"></select></label>
+          <label id="left-route-label" hidden>左手谱表与声部 <select class="staff-route" id="left-route" aria-describedby="range-status"></select></label>
           <label>起始小节 <select id="start-measure" aria-describedby="range-status"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
           <label>结束小节 <select id="end-measure" aria-describedby="range-status"><option value="4">4</option><option value="5" selected>5</option><option value="6">6</option></select></label>
           <span id="range-status" class="muted" role="status">已选 4 小节</span>
@@ -73,7 +81,7 @@
       <section class="step" aria-labelledby="fingering-heading">
         <header class="step-heading">
           <span class="step-number" aria-hidden="true">03</span>
-          <div><h2 id="fingering-heading">生成指法</h2><p>为所选右手段落生成指法。</p></div>
+          <div><h2 id="fingering-heading">生成指法</h2><p>为所选手别和小节生成指法。</p></div>
         </header>
         <div class="result-actions">
           <div class="action-line">

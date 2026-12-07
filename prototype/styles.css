@@ -95,7 +95,7 @@ h2 { font-size: 21px; letter-spacing: -.015em; line-height: 1.3; }
 .score-pages img + img { margin-top: 8px; }
 .crossing-hints { margin: 0; padding: 0 12px 8px 30px; font-size: 13px; }
 #file-status { overflow-wrap: anywhere; min-width: 0; }
-#route { max-width: min(255px, 54vw); }
+.staff-route { max-width: min(255px, 54vw); }
 .pending::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 5px 2px 0; border: 1px solid #92766a; border-radius: 50%; }
 
 .preview { border: 1px solid #e6d9ca; border-radius: 8px; background: var(--paper); overflow: hidden; }
