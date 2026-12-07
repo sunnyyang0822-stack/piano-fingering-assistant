@@ -434,7 +434,7 @@ recognizeButton.addEventListener("click", () => {
       updateSource();
       throw new Error("乐谱识别不完整，请上传清晰的完整单页谱图。");
     }
-    $("#recognition-caption").textContent = "识谱预览 · 来自上传截图";
+    $("#recognition-caption").textContent = "识谱预览 · 自动识别，未经逐音核对";
     $("#hand-label").hidden = false;
     loadRoutes();
     resetResult();
@@ -472,7 +472,7 @@ function generateSelectedMode() {
     crossingHints.hidden = !result.crossingHints.length;
     const rendered = await preview(result.musicxml, resultPages);
     if (!rendered) $("#result-note").textContent = "暂无法显示带指法的乐谱预览。";
-    status("#generate-status", "核对成功");
+    status("#generate-status", "指法写回核对成功");
     status("#xml-status", "可下载");
     status("#pdf-status", tools.export ? "可下载" : "MuseScore 未就绪");
   });
