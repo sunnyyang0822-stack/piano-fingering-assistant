@@ -1,0 +1,433 @@
+"""Local Audiveris, PianoPlayer and MuseScore Studio integration."""
+
+import argparse
+import base64
+import binascii
+from importlib.util import find_spec
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import BoundedSemaphore
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
+
+from omr.recognize import recognize as recognize_score
+from fingering.hand_routing import note_hands
+from fingering.verification import is_attack, note_positions, verify_manifest, verify_writeback, written_marks
+from fingering_routes import MODES, SELECTIONS, candidate_routes, resolve_route
+
+
+ROOT = Path(__file__).resolve().parent
+MAX_BODY = 12 * 1024 * 1024
+MAX_XML = 4 * 1024 * 1024
+TOOL_SLOTS = BoundedSemaphore(1)
+ENGINE_HANDS = {"right": MODES, "left": MODES}
+RECOGNITION_BLOCKS = {
+    "HAND_TEXT_UNCERTAIN": "无法确认手别标记，请换一张清晰的谱图。",
+    "HAND_TEXT_CONFLICT": "手别标记冲突，请换一张清晰的谱图。",
+    "STAFF_COVERAGE_MISMATCH": "乐谱识别不完整，请上传清晰的完整单页谱图。",
+    "IMAGE_CHECK_UNAVAILABLE": "乐谱完整性检查未就绪，请检查本机识谱配置。",
+    "HAND_TEXT_UNAVAILABLE": "手别识别未就绪，请检查本机识谱配置。",
+}
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/prototype/app.js": ("prototype/app.js", "text/javascript; charset=utf-8"),
+    "/prototype/styles.css": ("prototype/styles.css", "text/css; charset=utf-8"),
+}
+
+
+class WorkflowError(Exception):
+    pass
+
+
+class RecognitionBlocked(WorkflowError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def tool(variable, names, installs=()):
+    configured = os.environ.get(variable)
+    if configured:
+        return shutil.which(configured) or (configured if Path(configured).is_file() else None)
+    return next((path for name in names if (path := shutil.which(name))), None) or next(
+        (str(path) for path in installs if path.is_file()), None
+    )
+
+
+def tools():
+    program_files = Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+    return {
+        "recognize": tool("AUDIVERIS_EXE", ("Audiveris.exe", "audiveris"), [
+            program_files / "Audiveris/Audiveris.exe"
+        ]),
+        "generate": sys.executable if find_spec("pianoplayer") else None,
+        "export": tool("MUSESCORE_EXE", ("MuseScore4.exe", "mscore4", "musescore4"), [
+            program_files / "MuseScore 4/bin/MuseScore4.exe",
+            program_files / "MuseScore Studio 4/bin/MuseScore4.exe",
+            program_files / "MuseScore Studio/bin/MuseScore4.exe",
+        ]),
+    }
+
+
+def run(executable, arguments, message, timeout=90):
+    if not executable:
+        raise WorkflowError("此功能所需的本机程序尚未配置。")
+    try:
+        result = subprocess.run(
+            [executable, *map(str, arguments)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            cwd=ROOT,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise WorkflowError("处理超时。请检查谱面或缩短选段后重试。") from error
+    except OSError as error:
+        raise WorkflowError("无法启动本机程序，请检查安装和配置。") from error
+    if result.returncode:
+        print(result.stdout[-4000:].decode("utf-8", errors="replace"), flush=True)
+        raise WorkflowError(message)
+
+
+def score_tree(data):
+    if len(data) > MAX_XML:
+        raise WorkflowError("MusicXML 文件超过 4 MB。")
+    try:
+        score = ET.fromstring(data)
+    except ET.ParseError as error:
+        raise WorkflowError("程序没有返回可读取的 MusicXML。") from error
+    if score.tag != "score-partwise" or not score.findall("part/measure/note"):
+        raise WorkflowError("未找到可用的分谱式 MusicXML 音符。")
+    return score
+
+
+def score_parts(score):
+    names = {part.get("id"): part.findtext("part-name") for part in score.findall("part-list/score-part")}
+    parts = []
+    for index, part in enumerate(score.findall("part")):
+        staffs = {}
+        measures = part.findall("measure")
+        hands = note_hands(part)
+        event_rows = []
+        for measure in measures:
+            attacks = set()
+            other_hands = set()
+            for note in measure.findall("note"):
+                staff, voice = note.findtext("staff", "1"), note.findtext("voice", "1")
+                if is_attack(note):
+                    if hands[note] == "右":
+                        staffs.setdefault(staff, set()).add(voice)
+                        attacks.add(staff)
+                    else:
+                        other_hands.add(staff)
+            event_rows.append({"number": measure.get("number", ""), "attack_staffs": sorted(attacks),
+                               "other_staffs": sorted(other_hands)})
+        clefs = opening_clefs(part)
+        parts.append({
+            "index": index, "name": names.get(part.get("id")) or f"声部 {index + 1}",
+            "measures": event_rows,
+            "staffs": {key: sorted(value) for key, value in staffs.items()},
+            "clefs": clefs,
+            "routes": candidate_routes(part, measures),
+        })
+    return parts
+
+
+def opening_clefs(part):
+    clefs = {}
+    for clef in part.findall("measure/attributes/clef"):
+        clefs.setdefault(clef.get("number", "1"), clef.findtext("sign"))
+    return clefs
+
+
+def encode(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def decode_score(payload):
+    try:
+        return base64.b64decode(payload["musicxml"], validate=True)
+    except (KeyError, TypeError, binascii.Error) as error:
+        raise WorkflowError("缺少可读取的 MusicXML，请重新识谱。") from error
+
+
+def recognize(executable, image, work):
+    if not executable:
+        raise WorkflowError("Audiveris 5.11.0 尚未配置。")
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        suffix = ".png"
+    elif image.startswith(b"\xff\xd8\xff"):
+        suffix = ".jpg"
+    else:
+        raise WorkflowError("请选择 PNG 或 JPG 格式的单页乐谱截图。")
+    source = work / ("score" + suffix)
+    source.write_bytes(image)
+    result = recognize_score(source, work / "omr", executable, timeout=120)
+    if result["ok"]:
+        hand_text = result.get("hand_text", {})
+        reason = hand_text.get("reason")
+        if reason in {"ocr_model_missing", "ocr_dependency_missing", "ocr_engine_unavailable"}:
+            print(f"Audiveris hand text unavailable: {reason}", flush=True)
+            raise RecognitionBlocked("HAND_TEXT_UNAVAILABLE", RECOGNITION_BLOCKS["HAND_TEXT_UNAVAILABLE"])
+        if hand_text.get("status") == "review_required" or reason == "native_abbreviation_requires_review":
+            print(f"Audiveris hand text unresolved: {reason}", flush=True)
+            raise RecognitionBlocked("HAND_TEXT_UNCERTAIN", RECOGNITION_BLOCKS["HAND_TEXT_UNCERTAIN"])
+        path = Path(result["musicxml_path"])
+        if path.stat().st_size > MAX_XML:
+            raise WorkflowError("识谱结果超过 4 MB。")
+        data = path.read_bytes()
+        for part in score_tree(data).findall("part"):
+            if "不明确" in note_hands(part).values():
+                print("Audiveris: conflicting hand directions in MusicXML", flush=True)
+                raise RecognitionBlocked("HAND_TEXT_CONFLICT", RECOGNITION_BLOCKS["HAND_TEXT_CONFLICT"])
+        return data
+    code = result["code"]
+    print(f"Audiveris {code}: {result['message']}", flush=True)
+    log_path = result.get("log_path")
+    if log_path and code in {"RECOGNITION_FAILED", "STAFF_COVERAGE_MISMATCH", "OMR_GEOMETRY_UNAVAILABLE"}:
+        try:
+            with Path(log_path).open("rb") as log:
+                log.seek(max(0, Path(log_path).stat().st_size - 3500))
+                print(log.read().decode("utf-8", errors="replace"), flush=True)
+        except OSError:
+            pass
+    messages = {
+        "ENGINE_NOT_FOUND": "无法启动 Audiveris，请检查本机配置。",
+        "ENGINE_VERSION_FAILED": "无法读取 Audiveris 版本，请检查本机配置。",
+        "VERSION_MISMATCH": "请配置 Audiveris 5.11.0 控制台版。",
+        "ENGINE_TIMEOUT": "识谱超时。请换一张清晰、正向的单页乐谱截图。",
+        "MULTIPLE_EXPORTS": "请上传只含一首曲目的单页乐谱。",
+    }
+    if code == "HAND_TEXT_UNCERTAIN" and result.get("hand_text", {}).get("reason") == "hand_marker_conflict":
+        code = "HAND_TEXT_CONFLICT"
+    if code in RECOGNITION_BLOCKS:
+        raise RecognitionBlocked(code, RECOGNITION_BLOCKS[code])
+    raise WorkflowError(messages.get(code, "识谱失败。请使用清晰、正向、白底的单页截图。"))
+
+
+def generation_request(score, payload):
+    start, end = payload.get("start"), payload.get("end")
+    mode = payload.get("mode", "original")
+    selection = payload.get("hand", "right")
+    if mode not in MODES or not isinstance(selection, str) or selection not in SELECTIONS:
+        raise WorkflowError("请选择有效的手别和指法版本。")
+    if not all(type(value) is int for value in (start, end)) or start < 1 or not 4 <= end - start + 1 <= 8:
+        raise WorkflowError("请选择连续的 4–8 小节。")
+    hands = SELECTIONS[selection]
+    if any(mode not in ENGINE_HANDS.get(hand, ()) for hand in hands):
+        raise WorkflowError("所选手别的此版本暂未接入。")
+    submitted = payload.get("routes")
+    if submitted is None and selection == "right":
+        submitted = {"right": payload}
+    if not isinstance(submitted, dict) or set(submitted) != set(hands):
+        raise WorkflowError("请选择对应的谱表和声部。")
+    parts = score.findall("part")
+    try:
+        routes = [resolve_route(parts, submitted[hand], hand, start, end) for hand in hands]
+    except (ValueError, ArithmeticError) as error:
+        raise WorkflowError(str(error)) from error
+    if len(routes) == 2:
+        right, left = routes
+        if right.lane == left.lane:
+            raise WorkflowError("请为两手选择不同的声部。")
+        if right.numbers != left.numbers:
+            raise WorkflowError("请选择小节编号一致的左右手声部。")
+    return start, end, mode, routes
+
+
+def generate(executable, before, payload, work, prepared=None):
+    start, end, mode, routes = prepared or generation_request(score_tree(before), payload)
+    primary = routes[0]
+    both = len(routes) == 2
+    hand = "both" if both else primary.hand
+    label = "双手" if both else primary.label
+    source, output = work / "source.musicxml", work / "fingering.musicxml"
+    report = work / "fingering-report.json"
+    source.write_bytes(before)
+    message = f"{label}指法生成失败，请重新选择片段。"
+    args = ["-m", "fingering", source, "--start", primary.numbers[0], "--end", primary.numbers[-1],
+            "--mode", mode, "--output", output, "--annotation-plan", report,
+            "--respect-hand-markings"]
+    if hand != "right":
+        args.extend(("--hand", hand))
+    for route in routes:
+        prefix = route.hand + "-" if both else ""
+        args.extend((f"--{prefix}part", route.part, f"--{prefix}staff", route.staff,
+                     f"--{prefix}voice", route.voice))
+    run(executable, args, message)
+    try:
+        result = output.read_bytes()
+        manifest = json.loads(report.read_text(encoding="utf-8"))
+        identity = {"start": primary.numbers[0], "end": primary.numbers[-1], "mode": mode}
+        if (manifest.get("hand", "right") != hand
+                or any(manifest.get(key) != value for key, value in identity.items())):
+            raise ValueError("algorithm report route, hand or mode differs from the request")
+        entries = manifest["hands"] if both else {hand: manifest}
+        if set(entries) != {route.hand for route in routes}:
+            raise ValueError("algorithm report hands differ from the request")
+        for route in routes:
+            entry = entries[route.hand]
+            if (entry.get("part"), entry.get("staff"), entry.get("voice")) != (
+                route.part, int(route.staff), route.voice,
+            ):
+                raise ValueError(f"{route.label} algorithm report lane differs from the request")
+        original, written = score_tree(before), score_tree(result)
+        if both:
+            verify_manifest(original, written, manifest)
+        else:
+            verify_writeback(original, written, manifest["annotation_plan"], *primary.lane, start, end, mode)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError, WorkflowError) as error:
+        print(f"{label}指法逐音核对失败: {error}", flush=True)
+        if hand == "right":
+            raise WorkflowError("指法核对未通过，请重试。") from None
+        raise WorkflowError(f"{label}指法核对未通过，请重试。") from None
+    return result
+
+
+def crossing_hints(score, routes, start, end):
+    labels = {route.lane: route.label for route in routes}
+    hints = []
+    for position, note in note_positions(score).items():
+        if position[:3] not in labels or not start <= position[3] <= end or not is_attack(note):
+            continue
+        _, crossings = written_marks(note)
+        for label in crossings:
+            pitch = note.findtext("pitch/step") + note.findtext("pitch/octave")
+            hints.append(f"{labels[position[:3]]} · 第 {position[4]} 小节 · {pitch} · {label}")
+    return hints
+
+
+def render(executable, data, work, preview=False):
+    score_tree(data)
+    source = work / "score.musicxml"
+    engraving = work / "score.mscz"
+    source.write_bytes(data)
+    output = work / ("score.png" if preview else "score.pdf")
+    message = "MuseScore 无法排版这份乐谱，请重试。"
+    options = ["-T", "10", "-r", "110"] if preview else []
+    # MusicXML import can carry page dimensions from the screenshot. Apply the
+    # print style after import so those dimensions do not override A4.
+    run(executable, ["-o", engraving, source], message)
+    if not engraving.is_file():
+        raise WorkflowError(message)
+    run(executable, ["-S", ROOT / "print-a4.mss", *options, "-o", output, engraving], message)
+    if preview:
+        images = sorted(work.glob("score-*.png"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+        if output.is_file():
+            images = [output]
+        if not images:
+            raise WorkflowError(message)
+        return [encode(path.read_bytes()) for path in images]
+    if not output.is_file():
+        raise WorkflowError(message)
+    pdf = output.read_bytes()
+    if not pdf.startswith(b"%PDF-"):
+        raise WorkflowError("MuseScore 没有返回有效的 PDF，请重试。")
+    return pdf
+
+
+class Handler(BaseHTTPRequestHandler):
+    def respond(self, content, mime, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_json(self, item, status=200):
+        self.respond(json.dumps(item, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status)
+
+    @property
+    def host(self):
+        return f"127.0.0.1:{self.server.server_port}"
+
+    def do_GET(self):
+        if self.headers.get("Host") != self.host:
+            self.send_error(403)
+            return
+        path = urlsplit(self.path).path
+        if path == "/api/status":
+            available = tools()
+            self.send_json({"app": "piano-fingering-assistant",
+                            **{key: bool(value) for key, value in available.items()},
+                            "fingeringModes": ENGINE_HANDS if available["generate"] else {}})
+        elif path in STATIC:
+            filename, mime = STATIC[path]
+            self.respond((ROOT / filename).read_bytes(), mime)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.headers.get("Host") != self.host or self.headers.get("Origin") != f"http://{self.host}":
+            self.send_error(403)
+            return
+        if self.path not in {"/api/recognize", "/api/generate", "/api/preview", "/api/pdf"}:
+            self.send_error(404)
+            return
+        if not TOOL_SLOTS.acquire(blocking=False):
+            self.send_json({"error": "本机正在处理另一项谱面任务，请稍后重试。"}, 409)
+            return
+        code = 200
+        document = None
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_BODY:
+                raise WorkflowError("文件为空或超过 12 MB。")
+            body = self.rfile.read(size)
+            available = tools()
+            with TemporaryDirectory(prefix="piano-score-") as scratch:
+                work = Path(scratch)
+                if self.path == "/api/recognize":
+                    data = recognize(available["recognize"], body, work)
+                    response = {"musicxml": encode(data), "parts": score_parts(score_tree(data))}
+                elif self.path == "/api/generate":
+                    payload = json.loads(body)
+                    if not isinstance(payload, dict):
+                        raise WorkflowError("无效的指法请求。")
+                    source = decode_score(payload)
+                    prepared = generation_request(score_tree(source), payload)
+                    start, end, mode, routes = prepared
+                    data = generate(available["generate"], source, payload, work, prepared)
+                    hints = crossing_hints(score_tree(data), routes, start, end) if mode == "beginner" else []
+                    response = {"musicxml": encode(data), "verified": True, "crossingHints": hints}
+                elif self.path == "/api/preview":
+                    response = {"pages": render(available["export"], body, work, preview=True)}
+                else:
+                    document = render(available["export"], body, work)
+        except RecognitionBlocked as error:
+            code, response = 422, {"error": str(error), "code": error.code}
+        except WorkflowError as error:
+            code, response = 422, {"error": str(error)}
+        except (ValueError, UnicodeError):
+            code, response = 400, {"error": "请求内容无法读取，请重新选择文件。"}
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except OSError as error:
+            print(error, flush=True)
+            code, response = 500, {"error": "无法读写本机临时文件，请检查磁盘权限和可用空间。"}
+        finally:
+            TOOL_SLOTS.release()
+        try:
+            if code == 200 and document is not None:
+                self.respond(document, "application/pdf")
+            else:
+                self.send_json(response, code)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        print(f"http://127.0.0.1:{server.server_port}/", flush=True)
+        server.serve_forever()

@@ -1,0 +1,5 @@
+pianoplayer @ git+https://github.com/marcomusy/pianoplayer.git@6fb0e2114d7b21f75c0be5208172e1243a57323e
+rich==15.0.0
+markdown-it-py==4.3.0
+mdurl==0.1.2
+Pygments==2.21.0
