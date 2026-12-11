@@ -9,11 +9,13 @@ const labels = {
 };
 const minMeasures = 4;
 const maxMeasures = 8;
+const handsBySelection = { right: ["right"], left: ["left"], both: ["right", "left"] };
+const routeLabels = { right: "右手", left: "左手" };
 const state = {
   step: 0,
   file: null,
   score: null,
-  settings: { start: 0, end: 0, hand: "right", version: "original" },
+  settings: { start: 0, end: 0, hand: "right", version: "original", right: "", left: "" },
   result: null,
   confirmedId: null,
   editSettings: null,
@@ -60,6 +62,78 @@ function validRange() {
   return Boolean(state.score && rangeCount() >= minMeasures && rangeCount() <= maxMeasures);
 }
 
+function candidateRoutes(hand) {
+  const { start, end } = state.settings;
+  return state.score.parts.flatMap(part => part.routes.flatMap(route => {
+    if (route.hand !== hand || end >= route.activity.length) return [];
+    const activity = route.activity.slice(start, end + 1);
+    if (!activity.some(value => value & 1) || activity.some(value => value & 6)) return [];
+    const lane = { part: part.index, staff: route.staff, voice: route.voice };
+    return [{
+      lane,
+      id: JSON.stringify(lane),
+      label: `${part.name} · 谱表 ${route.staff} · 声部 ${route.voice}`,
+      marked: route.marked.slice(start, end + 1).some(Boolean),
+    }];
+  }));
+}
+
+function routeOptions(hand) {
+  const candidates = candidateRoutes(hand);
+  const marked = candidates.filter(route => route.marked);
+  return marked.length ? marked : candidates;
+}
+
+function activeRoutes() {
+  const routes = {};
+  for (const hand of handsBySelection[state.settings.hand]) {
+    const options = routeOptions(hand);
+    const selected = options.find(route => route.id === state.settings[hand])
+      ?? (options.length === 1 ? options[0] : null);
+    if (!selected) return null;
+    routes[hand] = selected;
+  }
+  return routes.right?.id && routes.right.id === routes.left?.id ? null : routes;
+}
+
+function renderRoutes() {
+  const enabled = validRange();
+  elements["hand-routes"].hidden = !enabled;
+  if (!enabled) return;
+  const combined = state.settings.hand === "both";
+  for (const [hand, label] of Object.entries(routeLabels)) {
+    const visible = combined || hand === state.settings.hand;
+    const field = elements[`route-field-${hand}`];
+    field.hidden = !visible;
+    if (!visible) continue;
+    const options = routeOptions(hand);
+    const control = elements[`route-${hand}`];
+    const current = state.settings[hand];
+    const choice = options.some(route => route.id === current) ? current : options.length === 1 ? options[0].id : "";
+    const disabled = options.length <= 1;
+    control.hidden = disabled;
+    control.disabled = disabled;
+    const message = elements[`route-summary-${hand}`];
+    message.hidden = !disabled;
+    message.textContent = options.length === 1 ? options[0].label
+      : `选段内没有可用于${label}的单声部。`;
+    const signature = JSON.stringify(options);
+    if (control.dataset.signature !== signature) {
+      control.replaceChildren(new Option("请选择谱表和声部", ""),
+        ...options.map(route => new Option(route.label, route.id)));
+      control.dataset.signature = signature;
+    }
+    control.value = choice;
+  }
+  const routes = activeRoutes();
+  elements["route-status"].textContent = routes ? "" :
+    combined ? "请为两手各选一个不同的谱表或声部。" : "请选择要生成指法的谱表和声部。";
+}
+
+function canGenerate() {
+  return validRange() && Boolean(activeRoutes());
+}
+
 function renderSettings() {
   const count = rangeCount();
   const valid = validRange();
@@ -72,6 +146,7 @@ function renderSettings() {
   }
   elements["range-status"].textContent = message;
   elements["range-status"].dataset.error = String(!valid);
+  renderRoutes();
   return message;
 }
 
@@ -133,10 +208,10 @@ function render() {
     elements.next.disabled = !file;
   } else if (step === 1) {
     elements.next.textContent = ready ? "下一步：看预览" : "下一步：生成预览";
-    elements.next.disabled = !validRange() || recognizing;
+    elements.next.disabled = !canGenerate() || recognizing;
   } else if (step === 2) {
     elements.next.textContent = editing ? "生成新预览" : "确认并继续";
-    elements.next.disabled = editing ? !validRange() || (ready && sameSettings(editSettings)) : !ready;
+    elements.next.disabled = editing ? !canGenerate() || (ready && sameSettings(editSettings)) : !ready;
     if (generating) elements.next.textContent = generationMessage;
   }
 
@@ -190,7 +265,7 @@ function beginRequest(kind, regeneration = false) {
   return request;
 }
 
-// POST /api/recognize accepts multipart file and returns scoreId, staffCount and ordered measures.
+// POST /api/recognize accepts the PNG or JPEG bytes and returns recognized MusicXML and route choices.
 // POST /api/generate returns resultId, writebackVerified, systems and downloads.
 // Systems are in engraving order, with measureIds, annotatedMeasureIds, staffCount and svgUrl.
 // Both download URLs must be ready and resolve to whole-page files for the returned resultId.
@@ -198,11 +273,11 @@ async function post(path, body, signal) {
   if (location.protocol === "file:") {
     throw new WorkflowError("请通过已接入服务的本地网址打开页面。");
   }
-  const json = !(body instanceof FormData);
+  const json = !(body instanceof File);
   const response = await fetch(path, {
     method: "POST",
     body: json ? JSON.stringify(body) : body,
-    headers: json ? { "Content-Type": "application/json" } : undefined,
+    headers: json ? { "Content-Type": "application/json" } : { "X-Piano-Workflow": "4" },
     signal,
   });
   if ([404, 405, 501].includes(response.status)) {
@@ -218,26 +293,25 @@ async function post(path, body, signal) {
 }
 
 function prepareScore(data) {
-  const { scoreId, measures, staffCount } = data ?? {};
+  const { musicxml, measures, staffCount, parts } = data ?? {};
   const validMeasures = Array.isArray(measures) && measures.length > 0
     && measures.every(measure => typeof measure?.id === "string" && measure.id
       && typeof measure.label === "string" && measure.label);
-  if (typeof scoreId !== "string" || !scoreId || !validMeasures || ![1, 2].includes(staffCount)) {
+  if (typeof musicxml !== "string" || !musicxml || !validMeasures || !Array.isArray(parts)
+    || !Number.isInteger(staffCount) || staffCount < 1) {
     throw new WorkflowError("识谱服务没有返回可用的小节，请重试或更换文件。");
   }
   const measureLabels = new Map(measures.map(({ id, label }) => [id, label]));
   if (measureLabels.size !== measures.length) throw new Error("Duplicate measure ID");
-  return { id: scoreId, measures, measureLabels, staffCount };
+  return { musicxml, parts, measures, measureLabels, staffCount };
 }
 
 async function recognize() {
   if (state.request || state.score || !state.file) return;
   state.recognitionError = "";
   const request = beginRequest("recognition");
-  const form = new FormData();
-  form.set("file", state.file);
   try {
-    const score = prepareScore(await post("/api/recognize", form, request.controller.signal));
+    const score = prepareScore(await post("/api/recognize", state.file, request.controller.signal));
     if (!finishRequest(request)) return;
     state.score = score;
     state.settings.start = 0;
@@ -266,7 +340,7 @@ function assetURL(value) {
   return url.href;
 }
 
-function selectSystem(systems, score, selectedIds, hand) {
+function selectSystem(systems, score, selectedIds) {
   if (!Array.isArray(systems)) throw new Error("Missing score systems");
   for (const system of systems) {
     if (!Array.isArray(system?.measureIds) || !system.measureIds.length
@@ -278,7 +352,7 @@ function selectSystem(systems, score, selectedIds, hand) {
   }
   const first = systems.find(system => system.annotatedMeasureIds.length);
   if (!first) throw new WorkflowError("此选段没有新增指法，请调整选段或手别后重试。");
-  const staffCount = hand === "both" ? 2 : score.staffCount;
+  const staffCount = score.staffCount;
   if (first.staffCount !== staffCount) throw new WorkflowError("预览谱表不完整，请重试生成。");
   return first;
 }
@@ -301,7 +375,8 @@ async function loadPreview(svgUrl, signal) {
 }
 
 async function generate(regeneration = false) {
-  if (state.request || !validRange()) return;
+  if (state.request || !canGenerate()) return;
+  const routes = activeRoutes();
   const { score, settings } = state;
   const { start, end, hand, version } = settings;
   const selectedIds = score.measures.slice(start, end + 1).map(({ id }) => id);
@@ -311,17 +386,19 @@ async function generate(regeneration = false) {
   const request = beginRequest("generation", regeneration);
   try {
     const data = await post("/api/generate", {
-      scoreId: score.id,
-      startMeasureId: selectedIds[0],
-      endMeasureId: selectedIds.at(-1),
+      workflowVersion: 4,
+      musicxml: score.musicxml,
+      start: start + 1,
+      end: end + 1,
       hand,
-      version,
+      mode: version,
+      routes: Object.fromEntries(Object.entries(routes).map(([key, route]) => [key, route.lane])),
     }, request.controller.signal);
     if (data?.writebackVerified !== true) {
       throw new WorkflowError("指法写回尚未通过核对，请重试生成。");
     }
     if (typeof data.resultId !== "string" || !data.resultId) throw new Error("Missing result ID");
-    const system = selectSystem(data.systems, score, selectedIds, hand);
+    const system = selectSystem(data.systems, score, selectedIds);
     const downloads = {
       pdf: assetURL(data.downloads?.pdfUrl),
       musicXml: assetURL(data.downloads?.musicXmlUrl),
@@ -356,31 +433,37 @@ elements["sheet-file"].addEventListener("change", ({ currentTarget: input }) => 
   const file = input.files[0];
   if (!file) return;
   input.value = "";
-  const valid = file.type.startsWith("image/") || (!file.type && /\.(png|jpe?g|webp|gif|bmp|tiff?|heic|heif)$/i.test(file.name));
+  const valid = ["image/png", "image/jpeg"].includes(file.type) || (!file.type && /\.(png|jpe?g)$/i.test(file.name));
   elements["file-status"].dataset.error = String(!valid);
   if (valid) {
     cancelRequest();
     invalidateResult();
     state.file = file;
     state.score = null;
+    state.settings.right = "";
+    state.settings.left = "";
     state.recognitionError = "";
     state.generationError = "";
   }
   const status = valid ? "文件已选择" : state.file
-    ? "请选择图片格式。上次选择仍有效。" : "请选择图片格式。";
+    ? "请选择 PNG 或 JPG。上次选择仍有效。" : "请选择 PNG 或 JPG 格式的图片。";
   elements["file-status"].textContent = status;
   announce(status);
   render();
 });
 
 elements.settings.addEventListener("submit", event => event.preventDefault());
-elements.settings.addEventListener("change", () => {
+elements.settings.addEventListener("change", ({ target }) => {
   const settings = {
     start: Number(elements["start-measure"].value),
     end: Number(elements["end-measure"].value),
     hand: elements.settings.elements.hand.value,
     version: elements.settings.elements.version.value,
+    right: state.settings.right,
+    left: state.settings.left,
   };
+  if (target.id === "route-right") settings.right = target.value;
+  if (target.id === "route-left") settings.left = target.value;
   if (sameSettings(settings)) return;
   const previousResult = state.result;
   state.settings = settings;
@@ -407,10 +490,10 @@ elements.next.addEventListener("click", event => {
   if (state.step === 0 && state.file) {
     showStep(1, animate);
     void recognize();
-  } else if (state.step === 1 && validRange()) {
+  } else if (state.step === 1 && canGenerate()) {
     showStep(2, animate);
     if (!state.result) void generate();
-  } else if (state.step === 2 && state.editSettings && validRange()) {
+  } else if (state.step === 2 && state.editSettings && canGenerate()) {
     if (state.result && sameSettings(state.editSettings)) return;
     panels[2].querySelector("h1").focus();
     void generate(true);

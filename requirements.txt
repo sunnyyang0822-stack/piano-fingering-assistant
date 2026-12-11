@@ -1,3 +1,4 @@
-pianoplayer @ git+https://github.com/marcomusy/pianoplayer.git@6fb0e2114d7b21f75c0be5208172e1243a57323e
+-r fingering/requirements.txt
+-r omr/requirements.txt
 verovio==6.4.1
 PyMuPDF==2.0

@@ -37,6 +37,8 @@ def _routes(args):
         return dual
     if any(value is not None for route in dual.values() for value in route):
         raise ValueError("单手模式请使用 --part、--staff、--voice")
+    if args.explicit_route and any(value is None or value == "" for value in single):
+        raise ValueError("显式手别路线必须提供 part、staff、voice")
     return {args.hand: (0 if args.part is None else args.part,
                         1 if args.staff is None else args.staff, args.voice)}
 
@@ -52,7 +54,7 @@ def _generate(args, source, routes):
         try:
             line = select_line(source, part, staff, voice, args.start, args.end,
                                respect_hand_markings=args.respect_hand_markings, hand=hand,
-                               require_contiguous=args.hand == "both")
+                               require_contiguous=args.hand == "both", explicit_route=args.explicit_route)
             original = original_fingers(line, args.start, args.end, hand)
             rests = rest_opportunities(line)
             fingers = beginner_fingers(line, original, rests, hand) if args.mode == "beginner" else original
@@ -92,11 +94,14 @@ def main() -> int:
     parser.add_argument("--report", type=Path, help="逐小节对照与穿指位置 JSON，仅供本机核对")
     parser.add_argument("--annotation-plan", type=Path, help="逐音指法与位置 JSON，仅供本机核对")
     parser.add_argument("--respect-hand-markings", action="store_true", help="算法上下文按谱中手别标记筛选")
+    parser.add_argument("--explicit-route", action="store_true", help="以指定谱表声部分配无手别标记的音符")
     args = parser.parse_args()
     try:
         from .score import load_score
         from .verification import verify_manifest
 
+        if args.explicit_route and not args.respect_hand_markings:
+            raise ValueError("--explicit-route 需要同时使用 --respect-hand-markings")
         paths = [args.input.resolve(), args.output.resolve()]
         paths.extend(path.resolve() for path in (args.report, args.annotation_plan) if path)
         if len(set(paths)) != len(paths):

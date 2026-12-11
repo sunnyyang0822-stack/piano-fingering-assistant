@@ -24,12 +24,14 @@ def explicit_hand(elements):
     return next(iter(hands), None)
 
 
-def note_hands(part, single_staff_hand="右"):
+def note_hands(part, single_staff_hand="右", *, explicit_only=False):
+    """Return explicit marks, optionally assigning unmarked notes by staff order."""
     events = list(timed_events(part))
-    staves = {event.findtext("{*}staff", "1") for _, _, _, event in events if _tag(event) == "note"}
-    split_staffs = len(staves) > 1 or any(
-        element.text and int(element.text) > 1 for element in part.findall("{*}measure/{*}attributes/{*}staves")
-    )
+    if not explicit_only:
+        staves = {event.findtext("{*}staff", "1") for _, _, _, event in events if _tag(event) == "note"}
+        split_staffs = len(staves) > 1 or any(
+            element.text and int(element.text) > 1 for element in part.findall("{*}measure/{*}attributes/{*}staves")
+        )
     directions = {}
     result = {}
     ordered = sorted(events, key=lambda item: (item[0], item[2], _tag(item[3]) != "direction"))
@@ -47,6 +49,8 @@ def note_hands(part, single_staff_hand="右"):
         local = explicit_hand(event.findall("{*}notations/{*}technical/{*}other-technical"))
         candidates = [directions[key] for key in ((staff, voice or "1"), (staff, None)) if key in directions]
         prevailing = max(candidates, key=lambda change: change[:2])[2] if candidates else None
-        default = ("左" if staff != "1" else "右") if split_staffs else single_staff_hand
+        default = None
+        if not explicit_only:
+            default = ("左" if staff != "1" else "右") if split_staffs else single_staff_hand
         result[event] = local or prevailing or default
     return result

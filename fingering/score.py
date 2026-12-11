@@ -47,9 +47,12 @@ def load_score(source: Path) -> ScoreInfo:
 
 def select_line(score: ScoreInfo, part: int, staff: int, voice: str | None,
                 start: int, end: int, respect_hand_markings: bool = False,
-                hand: str = "right", require_contiguous: bool = False) -> Line:
+                hand: str = "right", require_contiguous: bool = False, *,
+                explicit_route: bool = False) -> Line:
     if part < 0 or staff < 1 or not 0 <= start <= end:
         raise ValueError("part 从 0 编号，staff 从 1 编号，且小节须满足 0 ≤ start ≤ end")
+    if explicit_route and (not respect_hand_markings or voice is None):
+        raise ValueError("显式手别路线必须指定声部并尊重谱中手别标记")
     parts = _children(score.tree.getroot(), "part")
     if part >= len(parts):
         raise ValueError(f"part {part} 不存在，输入包含 {len(parts)} 个 part")
@@ -79,10 +82,18 @@ def select_line(score: ScoreInfo, part: int, staff: int, voice: str | None,
     selected = {note for note in on_staff if _text(note, "voice", "1") == voice}
     if respect_hand_markings:
         from .hand_routing import note_hands
+        from .verification import is_attack
 
         expected = "左" if hand == "left" else "右"
-        hands = note_hands(parts[part], single_staff_hand=expected)
-        selected = {note for note in selected if hands[note] == expected}
+        hands = note_hands(parts[part], single_staff_hand=expected, explicit_only=explicit_route)
+        compatible = {expected, None} if explicit_route else {expected}
+        if explicit_route and any(
+            note in selected and is_attack(note) and hands[note] not in compatible
+            for number, measure in zip(numbers, all_measures, strict=True) if start <= number <= end
+            for note in _children(measure, "note")
+        ):
+            raise ValueError("选段含与所选手别冲突或不明确的音符标记")
+        selected = {note for note in selected if hands[note] in compatible}
     if not selected:
         raise ValueError(f"staff {staff} 上找不到 voice {voice}")
 

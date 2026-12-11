@@ -28,7 +28,7 @@
         <div class="file-actions">
           <label class="button file-button">
             <span id="file-label">选择文件</span>
-            <input id="sheet-file" type="file" accept=".png,.jpg,.jpeg,.tif,.tiff,.bmp,.gif" aria-labelledby="file-label" aria-describedby="file-status">
+            <input id="sheet-file" type="file" accept=".png,.jpg,.jpeg" aria-labelledby="file-label" aria-describedby="file-status">
           </label>
           <p id="file-status" class="status">尚未选择文件</p>
         </div>
@@ -99,6 +99,22 @@
         <label><input type="radio" name="hand" value="left">仅左手</label>
         <label><input type="radio" name="hand" value="both">双手</label>
       </div>
+    </fieldset>
+    <fieldset id="hand-routes" hidden>
+      <legend>手别对应谱表</legend>
+      <div class="route-fields">
+        <div id="route-field-right">
+          <label for="route-right">右手</label>
+          <select id="route-right" aria-describedby="route-status"></select>
+          <span id="route-summary-right" class="scope-note"></span>
+        </div>
+        <div id="route-field-left">
+          <label for="route-left">左手</label>
+          <select id="route-left" aria-describedby="route-status"></select>
+          <span id="route-summary-left" class="scope-note"></span>
+        </div>
+      </div>
+      <p id="route-status" class="status" role="status"></p>
     </fieldset>
     <fieldset>
       <legend>指法版本</legend>

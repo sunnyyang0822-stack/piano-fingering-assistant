@@ -3,6 +3,7 @@
 import argparse
 import base64
 import binascii
+from collections import OrderedDict
 from importlib.util import find_spec
 import json
 import os
@@ -12,7 +13,8 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
+from uuid import uuid4
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
@@ -20,11 +22,14 @@ from omr.recognize import recognize as recognize_score
 from fingering.hand_routing import note_hands
 from fingering.verification import is_attack, note_positions, verify_manifest, verify_writeback, written_marks
 from fingering_routes import MODES, SELECTIONS, candidate_routes, resolve_route
+from score_engraving import EngravingError, engrave
 
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 12 * 1024 * 1024
 MAX_XML = 4 * 1024 * 1024
+WORKFLOW_VERSION = 4
+RESULT_CACHE_SIZE = 8
 TOOL_SLOTS = BoundedSemaphore(1)
 ENGINE_HANDS = {"right": MODES, "left": MODES}
 RECOGNITION_BLOCKS = {
@@ -107,7 +112,7 @@ def score_tree(data):
     return score
 
 
-def score_parts(score):
+def score_parts(score, *, explicit_routes=False):
     names = {part.get("id"): part.findtext("part-name") for part in score.findall("part-list/score-part")}
     parts = []
     for index, part in enumerate(score.findall("part")):
@@ -134,7 +139,8 @@ def score_parts(score):
             "measures": event_rows,
             "staffs": {key: sorted(value) for key, value in staffs.items()},
             "clefs": clefs,
-            "routes": candidate_routes(part, measures),
+            "routes": candidate_routes(part, measures, explicit_routes=True) if explicit_routes
+                      else candidate_routes(part, measures),
         })
     return parts
 
@@ -228,10 +234,17 @@ def generation_request(score, payload):
     if not isinstance(submitted, dict) or set(submitted) != set(hands):
         raise WorkflowError("请选择对应的谱表和声部。")
     parts = score.findall("part")
+    explicit = payload.get("workflowVersion") == WORKFLOW_VERSION
     try:
-        routes = [resolve_route(parts, submitted[hand], hand, start, end) for hand in hands]
+        routes = [resolve_route(parts, submitted[hand], hand, start, end, explicit_routes=explicit)
+                  for hand in hands]
     except (ValueError, ArithmeticError) as error:
         raise WorkflowError(str(error)) from error
+    if explicit:
+        for route in routes:
+            marked = marked_lanes(parts, route.hand, start, end)
+            if marked and route.lane not in marked:
+                raise WorkflowError(f"请为{route.label}选择有对应手别标记的谱表和声部。")
     if len(routes) == 2:
         right, left = routes
         if right.lane == left.lane:
@@ -239,6 +252,20 @@ def generation_request(score, payload):
         if right.numbers != left.numbers:
             raise WorkflowError("请选择小节编号一致的左右手声部。")
     return start, end, mode, routes
+
+
+def marked_lanes(parts, hand, start, end):
+    lanes = set()
+    for index, part in enumerate(parts):
+        bars = part.findall("measure")
+        if len(bars) < end:
+            continue
+        for route in candidate_routes(part, bars, explicit_routes=True):
+            activity = route["activity"][start - 1:end]
+            if (route["hand"] == hand and not any(value & 6 for value in activity)
+                    and any(route["marked"][start - 1:end])):
+                lanes.add((index, route["staff"], route["voice"]))
+    return lanes
 
 
 def generate(executable, before, payload, work, prepared=None):
@@ -254,6 +281,8 @@ def generate(executable, before, payload, work, prepared=None):
     args = ["-m", "fingering", source, "--start", primary.numbers[0], "--end", primary.numbers[-1],
             "--mode", mode, "--output", output, "--annotation-plan", report,
             "--respect-hand-markings"]
+    if payload.get("workflowVersion") == WORKFLOW_VERSION:
+        args.append("--explicit-route")
     if hand != "right":
         args.extend(("--hand", hand))
     for route in routes:
@@ -332,13 +361,84 @@ def render(executable, data, work, preview=False):
     return pdf
 
 
+def four_step_recognition(data):
+    score = score_tree(data)
+    parts = score_parts(score, explicit_routes=True)
+    primary = score.find("part")
+    bars = primary.findall("measure")
+    measures = [{"id": f"m{index}", "label": bar.get("number", str(index))}
+                for index, bar in enumerate(bars, 1)]
+    count = sum(max([1, *(int(node.text) for node in part.findall("measure/attributes/staves") +
+                         part.findall("measure/note/staff"))]) for part in score.findall("part"))
+    return {"musicxml": encode(data), "parts": parts, "measures": measures, "staffCount": count}
+
+
+def four_step_result(server, source, output, prepared, work):
+    start, end, _, routes = prepared
+    score = score_tree(source)
+    before = note_positions(score)
+    after = note_positions(score_tree(output))
+    lanes = {route.lane for route in routes}
+    ids = {f"m{position[3]}" for position, note in before.items()
+           if position[:3] in lanes and start <= position[3] <= end
+           and is_attack(note) and written_marks(note) != written_marks(after[position])}
+    if not ids:
+        raise WorkflowError("此选段没有新增指法，请调整选段或手别。")
+    metadata = four_step_recognition(source)
+    result_id = uuid4().hex
+    base = f"/api/results/{result_id}/"
+    musicxml = work / "fingering.musicxml"
+    try:
+        layout = engrave(musicxml, work, metadata["measures"], ids, metadata["staffCount"])
+    except EngravingError as error:
+        raise WorkflowError(str(error)) from error
+    pdf = layout["pdfPath"].read_bytes()
+    if not pdf.startswith(b"%PDF-"):
+        raise WorkflowError("没有生成可下载的 PDF，请重试。")
+    assets = {
+        "piano-fingering.pdf": (pdf, "application/pdf", True),
+        "piano-fingering.musicxml": (output, "application/vnd.recordare.musicxml+xml", True),
+    }
+    systems = []
+    for index, system in enumerate(layout["systems"], 1):
+        name = f"system-{index}.svg"
+        assets[name] = (system["svgPath"].read_bytes(), "image/svg+xml", False)
+        systems.append({key: system[key] for key in ("measureIds", "annotatedMeasureIds", "staffCount")} |
+                       {"svgUrl": base + name})
+    if not any(system["annotatedMeasureIds"] for system in systems):
+        raise WorkflowError("没有生成可预览的指法谱行。")
+    server.publish(result_id, assets)
+    return {"resultId": result_id, "writebackVerified": True, "systems": systems,
+            "downloads": {"pdfUrl": base + "piano-fingering.pdf",
+                          "musicXmlUrl": base + "piano-fingering.musicxml"}}
+
+
+class PianoServer(ThreadingHTTPServer):
+    def __init__(self, address):
+        super().__init__(address, Handler)
+        self.results = OrderedDict()
+        self.result_lock = Lock()
+
+    def publish(self, result_id, assets):
+        with self.result_lock:
+            self.results[result_id] = assets
+            if len(self.results) > RESULT_CACHE_SIZE:
+                self.results.popitem(last=False)
+
+    def asset(self, result_id, name):
+        with self.result_lock:
+            return self.results.get(result_id, {}).get(name)
+
+
 class Handler(BaseHTTPRequestHandler):
-    def respond(self, content, mime, status=200):
+    def respond(self, content, mime, status=200, attachment=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.end_headers()
         self.wfile.write(content)
 
@@ -356,9 +456,17 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/status":
             available = tools()
-            self.send_json({"app": "piano-fingering-assistant",
+            self.send_json({"app": "piano-fingering-assistant", "workflowVersion": WORKFLOW_VERSION,
                             **{key: bool(value) for key, value in available.items()},
                             "fingeringModes": ENGINE_HANDS if available["generate"] else {}})
+        elif path.startswith("/api/results/"):
+            parts = path.split("/")
+            asset = self.server.asset(parts[3], parts[4]) if len(parts) == 5 else None
+            if asset is None:
+                self.send_error(404)
+                return
+            content, mime, attachment = asset
+            self.respond(content, mime, attachment=parts[4] if attachment else None)
         elif path in STATIC:
             filename, mime = STATIC[path]
             self.respond((ROOT / filename).read_bytes(), mime)
@@ -387,7 +495,10 @@ class Handler(BaseHTTPRequestHandler):
                 work = Path(scratch)
                 if self.path == "/api/recognize":
                     data = recognize(available["recognize"], body, work)
-                    response = {"musicxml": encode(data), "parts": score_parts(score_tree(data))}
+                    if self.headers.get("X-Piano-Workflow") == str(WORKFLOW_VERSION):
+                        response = four_step_recognition(data)
+                    else:
+                        response = {"musicxml": encode(data), "parts": score_parts(score_tree(data))}
                 elif self.path == "/api/generate":
                     payload = json.loads(body)
                     if not isinstance(payload, dict):
@@ -396,8 +507,11 @@ class Handler(BaseHTTPRequestHandler):
                     prepared = generation_request(score_tree(source), payload)
                     start, end, mode, routes = prepared
                     data = generate(available["generate"], source, payload, work, prepared)
-                    hints = crossing_hints(score_tree(data), routes, start, end) if mode == "beginner" else []
-                    response = {"musicxml": encode(data), "verified": True, "crossingHints": hints}
+                    if payload.get("workflowVersion") == WORKFLOW_VERSION:
+                        response = four_step_result(self.server, source, data, prepared, work)
+                    else:
+                        hints = crossing_hints(score_tree(data), routes, start, end) if mode == "beginner" else []
+                        response = {"musicxml": encode(data), "verified": True, "crossingHints": hints}
                 elif self.path == "/api/preview":
                     response = {"pages": render(available["export"], body, work, preview=True)}
                 else:
@@ -428,6 +542,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+    with PianoServer(("127.0.0.1", args.port)) as server:
         print(f"http://127.0.0.1:{server.server_port}/", flush=True)
         server.serve_forever()

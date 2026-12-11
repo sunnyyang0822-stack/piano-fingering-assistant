@@ -196,3 +196,10 @@ figcaption { margin-bottom: 9px; color: var(--ink); font-size: 14px; font-weight
   .step.entering, #score-preview.entering, .operation-status[data-spinner]::before { animation: none; }
   .button, .button:not(:disabled):active { transform: none; transition: none; }
 }
+
+.route-fields { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-block: 8px; }
+.route-fields > div { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; font-size: 14px; }
+.route-fields label { flex: none; }
+.route-fields .scope-note { margin: 0; }
+.route-fields select { min-width: 0; }
+#route-status:empty { display: none; }
