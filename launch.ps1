@@ -18,7 +18,7 @@ try {
     if (Test-Path -LiteralPath $config) {
         $settings = Import-PowerShellDataFile -LiteralPath $config
     }
-    foreach ($key in 'AUDIVERIS_EXE', 'MUSESCORE_EXE', 'TESSDATA_PREFIX', '_JAVA_OPTIONS') {
+    foreach ($key in 'AUDIVERIS_EXE', 'MUSESCORE_EXE', 'TESSDATA_PREFIX', '_JAVA_OPTIONS', 'PYTHONPATH') {
         if ($settings.ContainsKey($key)) {
             [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
         }
@@ -55,6 +55,9 @@ try {
     }
     if ($server.app -ne 'piano-fingering-assistant') {
         throw "Port $Port is occupied by another program."
+    }
+    if ($server.workflowVersion -ne 4) {
+        throw "Port $Port is running an older Piano Fingering Assistant workflow. Close that service or choose another port."
     }
     $edge = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",

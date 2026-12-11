@@ -1,0 +1,4 @@
+-r fingering/requirements.txt
+-r omr/requirements.txt
+verovio==6.4.1
+PyMuPDF==2.0

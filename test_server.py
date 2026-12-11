@@ -2,8 +2,11 @@
 
 import contextlib
 import io
+from http.client import HTTPConnection
+import json
 from pathlib import Path
 import sys
+from threading import Thread
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -176,6 +179,62 @@ class HandSelectionTest(unittest.TestCase):
             with self.assertRaisesRegex(server.WorkflowError, "双手指法核对未通过"):
                 self.generate(self.request("both"))
 
+
+
+class FourStepResultTest(unittest.TestCase):
+    def test_explicit_mark_beats_unmarked_candidate(self):
+        score = ET.parse(FIXTURE).getroot()
+        mark_hand(score.find("part/measure"), 2, "R.H.")
+        request = {"workflowVersion": 4, "start": 2, "end": 5, "hand": "right",
+                   "routes": {"right": {"part": 0, "staff": "1", "voice": "1"}}}
+        with self.assertRaisesRegex(server.WorkflowError, "请选择|请为右手选择"):
+            server.generation_request(score, request)
+        request["routes"]["right"] = {"part": 0, "staff": "2", "voice": "5"}
+        self.assertEqual(server.generation_request(score, request)[3][0].lane, (0, "2", "5"))
+
+    def test_left_writeback_failure_publishes_neither_download(self):
+        reference = Path(__file__).parent / "omr/fixtures/issue9/marked-reference.musicxml"
+        request = {
+            "workflowVersion": 4, "musicxml": server.encode(reference.read_bytes()),
+            "hand": "both", "mode": "original", "start": 2, "end": 5,
+            "routes": {
+                "right": {"part": 0, "staff": "2", "voice": "2"},
+                "left": {"part": 0, "staff": "1", "voice": "1"},
+            },
+        }
+        run = server.run
+
+        def corrupt_left(executable, arguments, message):
+            run(executable, arguments, message)
+            output = Path(arguments[arguments.index("--output") + 1])
+            tree = ET.parse(output)
+            note = tree.find("./part/measure[@number='2']/note[staff='1']/notations/technical/fingering")
+            self.assertIsNotNone(note)
+            note.text = "1" if note.text != "1" else "2"
+            tree.write(output, encoding="utf-8")
+
+        with server.PianoServer(("127.0.0.1", 0)) as local:
+            thread = Thread(target=local.serve_forever)
+            thread.start()
+            try:
+                connection = HTTPConnection("127.0.0.1", local.server_port, timeout=20)
+                try:
+                    with patch.object(server, "run", side_effect=corrupt_left), patch.object(server, "engrave") as engrave:
+                        connection.request("POST", "/api/generate", json.dumps(request), {
+                            "Origin": f"http://127.0.0.1:{local.server_port}",
+                            "Content-Type": "application/json",
+                        })
+                        response = connection.getresponse()
+                        payload = json.loads(response.read())
+                        engrave.assert_not_called()
+                finally:
+                    connection.close()
+                self.assertEqual(response.status, 422)
+                self.assertEqual(payload, {"error": "双手指法核对未通过，请重试。"})
+                self.assertEqual(local.results, {})
+            finally:
+                local.shutdown()
+                thread.join()
 
 def add_finger(note):
     notation = note.find("notations")
