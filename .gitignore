@@ -8,3 +8,4 @@ __pycache__/
 launch.local.psd1
 *.lnk
 *.log
+.piano-runtime/
