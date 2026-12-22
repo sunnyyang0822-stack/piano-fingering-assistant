@@ -60,6 +60,47 @@ def candidate_routes(part, measures, *, explicit_routes=False):
     return routes
 
 
+def route_choices(parts, start, end):
+    """Return the same eligible (part, staff, voice) lanes for display and generation."""
+    section = slice(start - 1, end)
+    choices = {hand: [] for hand in HAND_LABELS}
+    marked = {hand: set() for hand in HAND_LABELS}
+    for part in parts:
+        if len(part["measures"]) < end:
+            continue
+        for route in part["routes"]:
+            hand = route["hand"]
+            lane = (part["index"], route["staff"], route["voice"])
+            if any(route["marked"][section]):
+                marked[hand].add(lane)
+            activity = route["activity"][section]
+            if any(value & 1 for value in activity) and not any(value & 6 for value in activity):
+                choices[hand].append(lane)
+
+    # A marked but unplayable line must not silently fall back to another staff.
+    for hand, lanes in marked.items():
+        if lanes:
+            choices[hand] = [lane for lane in choices[hand] if lane in lanes]
+
+    if sum(part["staffCount"] for part in parts) != 2:
+        return choices
+    upper, lower = (0, "1"), (0, "2") if len(parts) == 1 else (1, "1")
+    clefs = [parts[index]["clefs"].get(staff) for index, staff in (upper, lower)]
+    for hand, other, default in (("right", "left", upper), ("left", "right", lower)):
+        if marked[hand]:
+            continue
+        occupied = {lane[:2] for lane in marked[other]}
+        if len(occupied) == 1:
+            # One explicit hand on a reversed piano layout also locates its partner.
+            target = lower if upper in occupied else upper
+        elif not occupied and clefs == ["G", "F"]:
+            target = default
+        else:
+            continue
+        choices[hand] = [lane for lane in choices[hand] if lane[:2] == target]
+    return choices
+
+
 @dataclass(frozen=True)
 class Route:
     hand: str

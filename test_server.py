@@ -182,6 +182,55 @@ class HandSelectionTest(unittest.TestCase):
 
 
 class FourStepResultTest(unittest.TestCase):
+    def test_unmarked_grand_staff_rejects_swapped_routes(self):
+        score = ET.parse(FIXTURE).getroot()
+        options = server.four_step_recognition(FIXTURE.read_bytes())["routeChoices"]["1-4"]
+        self.assertEqual(options, {"right": [(0, "1", "1")], "left": [(0, "2", "5")]})
+        for hand, other in (("left", "right"), ("right", "left")):
+            with self.subTest(hand=hand):
+                request = {"workflowVersion": 4, "start": 1, "end": 4, "hand": hand,
+                           "routes": {hand: HandSelectionTest.routes[other]}}
+                with self.assertRaises(server.WorkflowError):
+                    server.generation_request(score, request)
+                request["routes"][hand] = HandSelectionTest.routes[hand]
+                route = server.generation_request(score, request)[3][0]
+                self.assertEqual([route.lane], options[hand])
+
+    def test_marked_hand_overrides_layout_only_where_in_effect(self):
+        score = ET.parse(FIXTURE).getroot()
+        mark_hand(score.find("part/measure[@number='5']"), 1, "L.H.")
+        choices = server.four_step_recognition(ET.tostring(score))["routeChoices"]
+        self.assertEqual(choices["1-4"]["left"], [(0, "2", "5")])
+        self.assertEqual(choices["2-5"]["left"], [(0, "1", "1")])
+        self.assertEqual(choices["2-5"]["right"], [(0, "2", "5")])
+
+    def test_ambiguous_clefs_preserve_manual_choices(self):
+        score = ET.parse(FIXTURE).getroot()
+        score.find("part/measure/attributes/clef[@number='2']/sign").text = "G"
+        choices = server.four_step_recognition(ET.tostring(score))["routeChoices"]["1-4"]
+        for hand in ("right", "left"):
+            self.assertCountEqual(choices[hand], [(0, "1", "1"), (0, "2", "5")])
+
+    def test_single_line_is_available_to_either_hand_but_cannot_be_shared(self):
+        source = (Path(__file__).parent / "baseline/practice-input.xml").read_bytes()
+        options = server.four_step_recognition(source)["routeChoices"]["1-4"]
+        self.assertEqual(options, {"left": [(0, "1", "1")], "right": [(0, "1", "1")]})
+        lane = {"part": 0, "staff": "1", "voice": "1"}
+        request = {"workflowVersion": 4, "start": 1, "end": 4, "hand": "both",
+                   "routes": {"left": lane, "right": lane}}
+        with self.assertRaises(server.WorkflowError):
+            server.generation_request(server.score_tree(source), request)
+
+    def test_silent_lower_staff_does_not_move_left_hand_to_upper_staff(self):
+        score = ET.parse(FIXTURE).getroot()
+        for note in score.findall("part/measure/note[staff='2']"):
+            pitch = note.find("pitch")
+            if pitch is not None:
+                note.remove(pitch)
+                ET.SubElement(note, "rest")
+        options = server.four_step_recognition(ET.tostring(score))["routeChoices"]["1-4"]
+        self.assertEqual(options["left"], [])
+
     def test_explicit_mark_beats_unmarked_candidate(self):
         score = ET.parse(FIXTURE).getroot()
         mark_hand(score.find("part/measure"), 2, "R.H.")

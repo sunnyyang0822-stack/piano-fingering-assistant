@@ -1,4 +1,4 @@
-﻿param([ValidateRange(1024, 65535)][int]$Port = 8765)
+﻿param([ValidateRange(1024, 65535)][int]$Port = 8765, [switch]$NoBrowser)
 
 $ErrorActionPreference = 'Stop'
 $url = "http://127.0.0.1:$Port/"
@@ -24,6 +24,13 @@ try {
         }
     }
     $server = Get-PianoService
+    # Keep downloads on an older, still-running service available during an upgrade.
+    if (!$PSBoundParameters.ContainsKey('Port') -and $server.app -eq 'piano-fingering-assistant' -and
+        $server.workflowVersion -eq 4 -and !$server.autoHandRouting) {
+        $Port = 8766
+        $url = "http://127.0.0.1:$Port/"
+        $server = Get-PianoService
+    }
     if (!$server) {
         $pythonArgs = @()
         $python = $settings['PYTHON_EXE']
@@ -56,9 +63,10 @@ try {
     if ($server.app -ne 'piano-fingering-assistant') {
         throw "Port $Port is occupied by another program."
     }
-    if ($server.workflowVersion -ne 4) {
+    if ($server.workflowVersion -ne 4 -or !$server.autoHandRouting) {
         throw "Port $Port is running an older Piano Fingering Assistant workflow. Close that service or choose another port."
     }
+    if ($NoBrowser) { return $url }
     $edge = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
         "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
@@ -69,6 +77,7 @@ try {
         Start-Process $url
     }
 } catch {
+    if ($NoBrowser) { throw }
     $shell = New-Object -ComObject WScript.Shell
     $shell.Popup("无法启动钢琴指法助手。$($_.Exception.Message)", 0, '钢琴指法助手', 16) | Out-Null
     exit 1

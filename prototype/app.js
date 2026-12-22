@@ -62,26 +62,27 @@ function validRange() {
   return Boolean(state.score && rangeCount() >= minMeasures && rangeCount() <= maxMeasures);
 }
 
-function candidateRoutes(hand) {
-  const { start, end } = state.settings;
-  return state.score.parts.flatMap(part => part.routes.flatMap(route => {
-    if (route.hand !== hand || end >= route.activity.length) return [];
-    const activity = route.activity.slice(start, end + 1);
-    if (!activity.some(value => value & 1) || activity.some(value => value & 6)) return [];
-    const lane = { part: part.index, staff: route.staff, voice: route.voice };
-    return [{
-      lane,
-      id: JSON.stringify(lane),
-      label: `${part.name} · 谱表 ${route.staff} · 声部 ${route.voice}`,
-      marked: route.marked.slice(start, end + 1).some(Boolean),
-    }];
-  }));
-}
-
 function routeOptions(hand) {
-  const candidates = candidateRoutes(hand);
-  const marked = candidates.filter(route => route.marked);
-  return marked.length ? marked : candidates;
+  const { start, end } = state.settings;
+  const { routeChoices, staffCount, parts } = state.score;
+  const choices = routeChoices[`${start + 1}-${end + 1}`];
+  const options = choices[hand].map(([part, staff, voice]) => {
+    const lane = { part, staff, voice };
+    const position = parts.length === 1 ? Number(staff) : part + 1;
+    let label = staffCount === 2 ? (position === 1 ? "上方谱表" : "下方谱表") : "";
+    if (staffCount > 2) label = `第 ${part + 1} 组 · 谱表 ${staff}`;
+    const lines = choices[hand].filter(([p, s]) => p === part && s === staff);
+    if (lines.length > 1) {
+      const number = lines.findIndex(([, , v]) => v === voice) + 1;
+      label = [label, `第 ${number} 条旋律`].filter(Boolean).join(" · ");
+    }
+    return { lane, id: JSON.stringify([part, staff, voice]), label };
+  });
+  if (state.settings.hand !== "both") return options;
+  const other = hand === "right" ? "left" : "right";
+  const assigned = choices[other].length === 1
+    ? JSON.stringify(choices[other][0]) : state.settings[other];
+  return options.filter(route => route.id !== assigned);
 }
 
 function activeRoutes() {
@@ -101,33 +102,33 @@ function renderRoutes() {
   elements["hand-routes"].hidden = !enabled;
   if (!enabled) return;
   const combined = state.settings.hand === "both";
+  let missing = false;
+  let needsChoice = false;
   for (const [hand, label] of Object.entries(routeLabels)) {
     const visible = combined || hand === state.settings.hand;
     const field = elements[`route-field-${hand}`];
-    field.hidden = !visible;
-    if (!visible) continue;
-    const options = routeOptions(hand);
+    const options = visible ? routeOptions(hand) : [];
     const control = elements[`route-${hand}`];
-    const current = state.settings[hand];
-    const choice = options.some(route => route.id === current) ? current : options.length === 1 ? options[0].id : "";
-    const disabled = options.length <= 1;
-    control.hidden = disabled;
-    control.disabled = disabled;
-    const message = elements[`route-summary-${hand}`];
-    message.hidden = !disabled;
-    message.textContent = options.length === 1 ? options[0].label
-      : `选段内没有可用于${label}的单声部。`;
+    field.hidden = options.length <= 1;
+    control.disabled = field.hidden;
+    if (!visible) continue;
+    if (!options.length) missing = true;
+    if (field.hidden) continue;
+    needsChoice = true;
     const signature = JSON.stringify(options);
     if (control.dataset.signature !== signature) {
-      control.replaceChildren(new Option("请选择谱表和声部", ""),
+      control.replaceChildren(new Option(`请选择${label}旋律`, ""),
         ...options.map(route => new Option(route.label, route.id)));
       control.dataset.signature = signature;
     }
-    control.value = choice;
+    control.value = state.settings[hand];
   }
-  const routes = activeRoutes();
-  elements["route-status"].textContent = routes ? "" :
-    combined ? "请为两手各选一个不同的谱表或声部。" : "请选择要生成指法的谱表和声部。";
+  elements["hand-routes"].hidden = !missing && !needsChoice;
+  const status = elements["route-status"];
+  status.dataset.error = String(missing);
+  status.textContent = missing
+    ? (combined ? "双手需要两条可用的旋律，请改选单手或调整小节。" : "选段内没有适合这只手的旋律，请调整选段或手别。")
+    : needsChoice ? "选段有多条可用的旋律，请选择要添加指法的那一条。" : "";
 }
 
 function canGenerate() {
@@ -293,7 +294,7 @@ async function post(path, body, signal) {
 }
 
 function prepareScore(data) {
-  const { musicxml, measures, staffCount, parts } = data ?? {};
+  const { musicxml, measures, staffCount, parts, routeChoices } = data ?? {};
   const validMeasures = Array.isArray(measures) && measures.length > 0
     && measures.every(measure => typeof measure?.id === "string" && measure.id
       && typeof measure.label === "string" && measure.label);
@@ -301,9 +302,10 @@ function prepareScore(data) {
     || !Number.isInteger(staffCount) || staffCount < 1) {
     throw new WorkflowError("识谱服务没有返回可用的小节，请重试或更换文件。");
   }
+  if (!routeChoices) throw new WorkflowError("请重启钢琴指法助手以使用新的手别设置。");
   const measureLabels = new Map(measures.map(({ id, label }) => [id, label]));
   if (measureLabels.size !== measures.length) throw new Error("Duplicate measure ID");
-  return { musicxml, parts, measures, measureLabels, staffCount };
+  return { musicxml, parts, measures, measureLabels, staffCount, routeChoices };
 }
 
 async function recognize() {
@@ -464,6 +466,10 @@ elements.settings.addEventListener("change", ({ target }) => {
   };
   if (target.id === "route-right") settings.right = target.value;
   if (target.id === "route-left") settings.left = target.value;
+  if (["hand", "start", "end"].some(key => settings[key] !== state.settings[key])) {
+    settings.left = "";
+    settings.right = "";
+  }
   if (sameSettings(settings)) return;
   const previousResult = state.result;
   state.settings = settings;

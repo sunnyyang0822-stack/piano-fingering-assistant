@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 from omr.recognize import recognize as recognize_score
 from fingering.hand_routing import note_hands
 from fingering.verification import is_attack, note_positions, verify_manifest, verify_writeback, written_marks
-from fingering_routes import MODES, SELECTIONS, candidate_routes, resolve_route
+from fingering_routes import MODES, SELECTIONS, candidate_routes, resolve_route, route_choices
 from score_engraving import EngravingError, engrave
 
 
@@ -133,16 +133,21 @@ def score_parts(score, *, explicit_routes=False):
                         other_hands.add(staff)
             event_rows.append({"number": measure.get("number", ""), "attack_staffs": sorted(attacks),
                                "other_staffs": sorted(other_hands)})
-        clefs = opening_clefs(part)
         parts.append({
             "index": index, "name": names.get(part.get("id")) or f"声部 {index + 1}",
             "measures": event_rows,
             "staffs": {key: sorted(value) for key, value in staffs.items()},
-            "clefs": clefs,
+            "clefs": opening_clefs(part),
+            "staffCount": staff_count(part),
             "routes": candidate_routes(part, measures, explicit_routes=True) if explicit_routes
                       else candidate_routes(part, measures),
         })
     return parts
+
+
+def staff_count(part):
+    markers = part.findall("measure/attributes/staves") + part.findall("measure/note/staff")
+    return max([1, *(int(node.text) for node in markers)])
 
 
 def opening_clefs(part):
@@ -241,10 +246,10 @@ def generation_request(score, payload):
     except (ValueError, ArithmeticError) as error:
         raise WorkflowError(str(error)) from error
     if explicit:
+        choices = route_choices(score_parts(score, explicit_routes=True), start, end)
         for route in routes:
-            marked = marked_lanes(parts, route.hand, start, end)
-            if marked and route.lane not in marked:
-                raise WorkflowError(f"请为{route.label}选择有对应手别标记的谱表和声部。")
+            if route.lane not in choices[route.hand]:
+                raise WorkflowError(f"请为{route.label}选择与谱面手别一致的旋律。")
     if len(routes) == 2:
         right, left = routes
         if right.lane == left.lane:
@@ -252,20 +257,6 @@ def generation_request(score, payload):
         if right.numbers != left.numbers:
             raise WorkflowError("请选择小节编号一致的左右手声部。")
     return start, end, mode, routes
-
-
-def marked_lanes(parts, hand, start, end):
-    lanes = set()
-    for index, part in enumerate(parts):
-        bars = part.findall("measure")
-        if len(bars) < end:
-            continue
-        for route in candidate_routes(part, bars, explicit_routes=True):
-            activity = route["activity"][start - 1:end]
-            if (route["hand"] == hand and not any(value & 6 for value in activity)
-                    and any(route["marked"][start - 1:end])):
-                lanes.add((index, route["staff"], route["voice"]))
-    return lanes
 
 
 def generate(executable, before, payload, work, prepared=None):
@@ -361,16 +352,23 @@ def render(executable, data, work, preview=False):
     return pdf
 
 
+def measure_labels(score):
+    return [{"id": f"m{index}", "label": bar.get("number", str(index))}
+            for index, bar in enumerate(score.find("part").findall("measure"), 1)]
+
+
 def four_step_recognition(data):
     score = score_tree(data)
     parts = score_parts(score, explicit_routes=True)
-    primary = score.find("part")
-    bars = primary.findall("measure")
-    measures = [{"id": f"m{index}", "label": bar.get("number", str(index))}
-                for index, bar in enumerate(bars, 1)]
-    count = sum(max([1, *(int(node.text) for node in part.findall("measure/attributes/staves") +
-                         part.findall("measure/note/staff"))]) for part in score.findall("part"))
-    return {"musicxml": encode(data), "parts": parts, "measures": measures, "staffCount": count}
+    measures = measure_labels(score)
+    # The page can change the range locally, including across a hand-mark change.
+    choices = {
+        f"{start}-{end}": route_choices(parts, start, end)
+        for start in range(1, len(measures) + 1)
+        for end in range(start + 3, min(start + 7, len(measures)) + 1)
+    }
+    return {"musicxml": encode(data), "parts": parts, "measures": measures,
+            "staffCount": sum(part["staffCount"] for part in parts), "routeChoices": choices}
 
 
 def four_step_result(server, source, output, prepared, work):
@@ -384,12 +382,12 @@ def four_step_result(server, source, output, prepared, work):
            and is_attack(note) and written_marks(note) != written_marks(after[position])}
     if not ids:
         raise WorkflowError("此选段没有新增指法，请调整选段或手别。")
-    metadata = four_step_recognition(source)
     result_id = uuid4().hex
     base = f"/api/results/{result_id}/"
     musicxml = work / "fingering.musicxml"
     try:
-        layout = engrave(musicxml, work, metadata["measures"], ids, metadata["staffCount"])
+        count = sum(staff_count(part) for part in score.findall("part"))
+        layout = engrave(musicxml, work, measure_labels(score), ids, count)
     except EngravingError as error:
         raise WorkflowError(str(error)) from error
     pdf = layout["pdfPath"].read_bytes()
@@ -457,6 +455,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             available = tools()
             self.send_json({"app": "piano-fingering-assistant", "workflowVersion": WORKFLOW_VERSION,
+                            "autoHandRouting": True,
                             **{key: bool(value) for key, value in available.items()},
                             "fingeringModes": ENGINE_HANDS if available["generate"] else {}})
         elif path.startswith("/api/results/"):

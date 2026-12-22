@@ -33,7 +33,7 @@ class ExplicitRouteTest(unittest.TestCase):
             for route in candidate_routes(self.part, self.measures, explicit_routes=explicit_routes)
         }
 
-    def test_unmarked_lanes_require_a_manual_assignment(self):
+    def test_unmarked_candidates_before_layout_filtering(self):
         routes = self.routes()
         self.assertEqual(set(routes), {("right", "1"), ("right", "2"), ("left", "1"), ("left", "2")})
         self.assertTrue(all(not any(route["marked"]) for route in routes.values()))
