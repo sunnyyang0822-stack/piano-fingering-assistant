@@ -25,9 +25,9 @@ try {
     }
     $server = Get-PianoService
     # Keep downloads on an older, still-running service available during an upgrade.
-    if (!$PSBoundParameters.ContainsKey('Port') -and $server.app -eq 'piano-fingering-assistant' -and
-        $server.workflowVersion -eq 4 -and !$server.autoHandRouting) {
-        $Port = 8766
+    while ($Port -lt 8775 -and !$PSBoundParameters.ContainsKey('Port') -and $server.app -eq 'piano-fingering-assistant' -and
+        $server.workflowVersion -eq 4 -and (!$server.autoHandRouting -or !$server.strategySupport)) {
+        $Port++
         $url = "http://127.0.0.1:$Port/"
         $server = Get-PianoService
     }
@@ -63,7 +63,7 @@ try {
     if ($server.app -ne 'piano-fingering-assistant') {
         throw "Port $Port is occupied by another program."
     }
-    if ($server.workflowVersion -ne 4 -or !$server.autoHandRouting) {
+    if ($server.workflowVersion -ne 4 -or !$server.autoHandRouting -or !$server.strategySupport) {
         throw "Port $Port is running an older Piano Fingering Assistant workflow. Close that service or choose another port."
     }
     if ($NoBrowser) { return $url }

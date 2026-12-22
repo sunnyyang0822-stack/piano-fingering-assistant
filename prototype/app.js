@@ -5,7 +5,6 @@ const panels = [...document.querySelectorAll(".step")];
 const progress = [...document.querySelectorAll(".progress li")];
 const labels = {
   hand: { right: "仅右手", left: "仅左手", both: "双手" },
-  version: { original: "原版", beginner: "初学者版" },
 };
 const minMeasures = 4;
 const maxMeasures = 8;
@@ -15,7 +14,7 @@ const state = {
   step: 0,
   file: null,
   score: null,
-  settings: { start: 0, end: 0, hand: "right", version: "original", right: "", left: "" },
+  settings: { start: 0, end: 0, hand: "right", version: "original", handSize: "M", right: "", left: "" },
   result: null,
   confirmedId: null,
   editSettings: null,
@@ -25,6 +24,9 @@ const state = {
 };
 
 class WorkflowError extends Error {}
+
+document.addEventListener("keydown", () => document.body.classList.add("keyboard"));
+document.addEventListener("pointerdown", () => document.body.classList.remove("keyboard"));
 
 function announce(message) {
   elements.announcement.textContent = message;
@@ -136,6 +138,8 @@ function canGenerate() {
 }
 
 function renderSettings() {
+  elements["version-hint"].textContent = state.settings.version === "beginner"
+    ? "生成后可比较不同指法，也可查看原版。" : "使用 PianoPlayer 原版指法。";
   const count = rangeCount();
   const valid = validRange();
   const message = valid ? `已选 ${count} 小节`
@@ -188,37 +192,41 @@ function render() {
   }
   if (!elements.settings.hidden) renderSettings();
 
+  renderComparison();
   const recognitionMessage = recognizing ? "正在识谱…" : score ? "识谱完成" : recognitionError;
   const generationMessage = generating
-    ? (request.regeneration ? "正在重新生成…" : "正在生成预览…")
+    ? "正在生成" + planName(currentPlan()) + "…"
     : generationError;
   renderOperation("recognition-status", "recognition", recognitionMessage, recognitionError);
   renderOperation("generation-status", "generation", generationMessage, generationError);
+  if (!generating) elements["generation-status"].style.minHeight = "";
+  elements["generation-status"].hidden ||= editing;
   elements["retry-recognition"].hidden = !recognitionError;
   elements["retry-generation"].hidden = !generationError || editing;
   elements["score-preview"].hidden = !ready || editing;
   elements.verification.hidden = result?.verified !== true;
-  elements["cancel-edit"].hidden = !editing || (!ready && !generationError);
+  elements["cancel-edit"].hidden = !editing;
 
   elements.previous.hidden = step === 0;
   elements["edit-result"].hidden = step !== 2 || (!ready && !generationError) || editing;
-  elements["edit-result"].textContent = ready ? "重新生成" : "调整设置";
+
   elements.next.hidden = step === 3 || (step === 2 && Boolean(generationError) && !editing);
   if (step === 0) {
     elements.next.textContent = "下一步：识谱";
     elements.next.disabled = !file;
   } else if (step === 1) {
-    elements.next.textContent = ready ? "下一步：看预览" : "下一步：生成预览";
+    elements.next.textContent = ready ? "下一步：看预览" : "生成指法";
     elements.next.disabled = !canGenerate() || recognizing;
   } else if (step === 2) {
-    elements.next.textContent = editing ? "生成新预览" : "确认并继续";
+    elements.next.textContent = editing ? "重新生成" : currentPlan() === "original" ? "确认原版，去下载" : "确认此方案，去下载";
     elements.next.disabled = editing ? !canGenerate() || (ready && sameSettings(editSettings)) : !ready;
-    if (generating) elements.next.textContent = generationMessage;
   }
 
   for (const [id, key] of [["download-pdf", "pdf"], ["download-musicxml", "musicXml"]]) {
-    if (canDownload) elements[id].href = result.downloads[key];
-    else elements[id].removeAttribute("href");
+    if (canDownload) {
+      elements[id].href = result.downloads[key];
+      elements[id].download = "钢琴练习谱_" + result.summary.replaceAll(" · ", "_") + (key === "pdf" ? ".pdf" : ".musicxml");
+    } else elements[id].removeAttribute("href");
   }
   elements["download-summary"].textContent = canDownload ? result.summary : "";
   elements["download-scope"].textContent = canDownload ? result.scope : "";
@@ -226,6 +234,7 @@ function render() {
 
 function showStep(step, animate = false) {
   panels[state.step].classList.remove("entering");
+  panels[step].classList.toggle("reverse", step < state.step);
   state.step = step;
   panels[step].classList.toggle("entering", animate);
   render();
@@ -233,7 +242,6 @@ function showStep(step, animate = false) {
 }
 
 function invalidateResult() {
-  if (state.result) URL.revokeObjectURL(state.result.previewUrl);
   state.result = null;
   state.confirmedId = null;
   elements["score-scroll"].replaceChildren();
@@ -252,8 +260,8 @@ function cancelRequest() {
   if (request && finishRequest(request)) request.controller.abort();
 }
 
-function beginRequest(kind, regeneration = false) {
-  const request = { kind, regeneration, controller: new AbortController(), showSpinner: false };
+function beginRequest(kind) {
+  const request = { kind, controller: new AbortController(), showSpinner: false };
   state.request = request;
   request.spinnerTimer = setTimeout(() => {
     if (state.request !== request) return;
@@ -262,7 +270,7 @@ function beginRequest(kind, regeneration = false) {
   }, 200);
   render();
   announce(kind === "recognition" ? "正在识谱"
-    : regeneration ? "正在重新生成" : "正在生成预览");
+    : "正在生成" + planName(currentPlan()));
   return request;
 }
 
@@ -270,7 +278,20 @@ function beginRequest(kind, regeneration = false) {
 // POST /api/generate returns resultId, writebackVerified, systems and downloads.
 // Systems are in engraving order, with measureIds, annotatedMeasureIds, staffCount and svgUrl.
 // Both download URLs must be ready and resolve to whole-page files for the returned resultId.
-async function post(path, body, signal) {
+// 服务端一次只处理一份乐谱。旧任务已开始时等它释放资源，跳过排队中已取消的选择。
+let pendingJob = Promise.resolve();
+function post(path, body, signal) {
+  const queued = pendingJob.then(async () => {
+    signal.throwIfAborted();
+    const data = await sendRequest(path, body);
+    signal.throwIfAborted();
+    return data;
+  });
+  pendingJob = queued.catch(() => {});
+  return queued;
+}
+
+async function sendRequest(path, body) {
   if (location.protocol === "file:") {
     throw new WorkflowError("请通过已接入服务的本地网址打开页面。");
   }
@@ -279,7 +300,6 @@ async function post(path, body, signal) {
     method: "POST",
     body: json ? JSON.stringify(body) : body,
     headers: json ? { "Content-Type": "application/json" } : { "X-Piano-Workflow": "4" },
-    signal,
   });
   if ([404, 405, 501].includes(response.status)) {
     const service = path === "/api/recognize" ? "识谱" : "生成";
@@ -376,60 +396,178 @@ async function loadPreview(svgUrl, signal) {
   }
 }
 
-async function generate(regeneration = false) {
-  if (state.request || !canGenerate()) return;
+const plans = {
+  recommended: ["推荐方案", "综合考虑手指移动与弹奏衔接。"],
+  fewer_shifts: ["少换位", "尽量减少手掌位置的移动。"],
+  fewer_crossings: ["少穿指", "尽量减少拇指穿过和其他手指跨过拇指的动作。"],
+};
+const sizes = { S: "偏小", M: "标准", L: "偏大" };
+const candidates = new Map();
+let strategy = "recommended";
+let comparing = false;
+
+function currentPlan() {
+  return comparing || state.settings.version === "original" ? "original" : strategy;
+}
+
+function planName(key) {
+  return key === "original" ? "原版" : plans[key][0];
+}
+
+function summary() {
+  const { start, end, hand, handSize } = state.settings;
+  const ids = state.score.measures.slice(start, end + 1).map(m => m.id);
+  const version = currentPlan() === "original" ? "原版" : "初学者版";
+  return [rangeFor(ids), labels.hand[hand], sizes[handSize] + "手型", version].join(" · ");
+}
+
+function renderComparison() {
+  const visible = state.step === 2 && !state.editSettings;
+  elements.comparison.hidden = !visible;
+  if (!visible) return;
+  elements["preview-summary"].textContent = summary();
+  elements.compare.hidden = state.settings.version !== "beginner";
+  elements.compare.textContent = comparing ? "返回初学者版" : "查看原版";
+  elements.plans.hidden = currentPlan() === "original";
+  for (const input of elements.plans.elements) {
+    input.checked = input.value === strategy;
+    const duplicate = candidates.get(input.value)?.key;
+    input.disabled = Boolean(duplicate && duplicate !== input.value);
+    input.parentElement.title = input.disabled ? "与" + planName(duplicate) + "相同" : "";
+    input.setAttribute("aria-label", planName(input.value) + input.parentElement.title);
+  }
+  elements["plan-hint"].textContent = state.result?.notice || plans[strategy][1];
+}
+
+function resetCandidates() {
+  invalidateResult();
+  for (const item of new Set(candidates.values())) {
+    for (const url of [item.previewUrl, ...Object.values(item.downloads)]) URL.revokeObjectURL(url);
+  }
+  candidates.clear();
+  strategy = "recommended";
+  comparing = false;
+}
+
+function present(item, animate = true) {
+  state.result = item;
+  if (item.key !== "original") strategy = item.key;
+  elements["score-caption"].textContent = item.caption;
+  elements["preview-scope"].textContent = item.scope;
+  elements["score-scroll"].replaceChildren(item.image);
+  elements["score-scroll"].scrollLeft = 0;
+  elements["score-preview"].classList.toggle("entering", animate);
+  render();
+  announce(item.notice || planName(item.key) + "已就绪，指法写回核对成功。");
+}
+
+function remember(item) {
+  if (item.key === "original") {
+    candidates.set(item.key, item);
+    return item;
+  }
+  // 已核验的整段指法相同才合并。即使乱序完成，也优先保留推荐方案。
+  const same = [...new Set(candidates.values())].find(other =>
+    other.key !== "original" && other.signature === item.signature);
+  if (same) {
+    const keep = item.key === "recommended" ? item : same;
+    const drop = keep === item ? same : item;
+    for (const [key, value] of candidates) if (value === drop) candidates.set(key, keep);
+    candidates.set(item.key, keep);
+    for (const url of [drop.previewUrl, ...Object.values(drop.downloads)]) URL.revokeObjectURL(url);
+    keep.notice = Object.keys(plans).every(key => candidates.get(key) === keep)
+      ? "三种方案的指法相同，已保留推荐方案。"
+      : planName(drop.key) + "与" + planName(keep.key) + "相同，已合并。";
+    return keep;
+  }
+  candidates.set(item.key, item);
+  const base = candidates.get("recommended");
+  if (base && item !== base && item.row.every(id => item.marks[id] === base.marks[id])) {
+    item.notice = "本行与推荐方案相同，其他小节的指法有所不同。";
+  }
+  return item;
+}
+
+async function generate() {
+  if (!canGenerate()) return;
+  cancelRequest();
   const routes = activeRoutes();
   const { score, settings } = state;
-  const { start, end, hand, version } = settings;
+  const { start, end, hand, handSize } = settings;
+  const key = currentPlan();
+  const mode = key === "original" ? "original" : "beginner";
   const selectedIds = score.measures.slice(start, end + 1).map(({ id }) => id);
+  const previous = state.result;
+  if (previous && !elements["score-preview"].hidden) {
+    elements["generation-status"].style.minHeight = elements["score-preview"].offsetHeight + "px";
+  }
   invalidateResult();
   state.editSettings = null;
   state.generationError = "";
-  const request = beginRequest("generation", regeneration);
+  if (candidates.has(key)) return present(candidates.get(key), false);
+  const request = beginRequest("generation");
+  const signal = request.controller.signal;
   try {
     const data = await post("/api/generate", {
-      workflowVersion: 4,
-      musicxml: score.musicxml,
-      start: start + 1,
-      end: end + 1,
-      hand,
-      mode: version,
-      routes: Object.fromEntries(Object.entries(routes).map(([key, route]) => [key, route.lane])),
-    }, request.controller.signal);
-    if (data?.writebackVerified !== true) {
-      throw new WorkflowError("指法写回尚未通过核对，请重试生成。");
+      workflowVersion: 4, musicxml: score.musicxml, start: start + 1, end: end + 1,
+      hand, mode, handSize, ...(mode === "beginner" ? { strategy: key } : {}),
+      routes: Object.fromEntries(Object.entries(routes).map(([side, route]) => [side, route.lane])),
+    }, signal);
+    if (data?.writebackVerified !== true) throw new WorkflowError("指法写回尚未通过核对，请重试生成。");
+    const marks = data.measureSignatures;
+    if (!data.resultId || !selectedIds.every(id => typeof marks?.[id] === "string" && marks[id])) {
+      throw new WorkflowError("结果信息不完整，请检查本地服务版本。");
     }
-    if (typeof data.resultId !== "string" || !data.resultId) throw new Error("Missing result ID");
     const system = selectSystem(data.systems, score, selectedIds);
-    const downloads = {
-      pdf: assetURL(data.downloads?.pdfUrl),
-      musicXml: assetURL(data.downloads?.musicXmlUrl),
-    };
-    const { image, previewUrl } = await loadPreview(system.svgUrl, request.controller.signal);
+    function asset(path) {
+      const url = new URL(assetURL(path));
+      if (!url.pathname.startsWith("/api/results/" + data.resultId + "/")) throw new Error("结果不匹配");
+      return url;
+    }
+    async function file(path, type) {
+      const response = await fetch(asset(path), { signal });
+      if (!response.ok || !response.headers.get("Content-Type")?.startsWith(type)) {
+        throw new WorkflowError("下载文件未准备好，请重新生成。");
+      }
+      return response.blob();
+    }
+    // 整套资源保留在当前页面内，避免服务端淘汰旧条目后预览与下载脱节。
+    const [pdf, xml] = await Promise.all([
+      file(data.downloads.pdfUrl, "application/pdf"),
+      file(data.downloads.musicXmlUrl, "application/vnd.recordare.musicxml+xml"),
+    ]);
+    const { image, previewUrl } = await loadPreview(asset(system.svgUrl).href, signal);
     if (!finishRequest(request)) {
       URL.revokeObjectURL(previewUrl);
       return;
     }
-    const summary = `${labels.hand[hand]} · ${labels.version[version]}`;
-    const scope = `下载保留整页，仅对${rangeFor(selectedIds)}添加本次指法。`;
-    const caption = `预览${rangeFor(system.measureIds)} · ${summary} · 本行${annotationRanges(system)}已加指法`;
-    state.result = { id: data.resultId, downloads, previewUrl, summary, scope, verified: true };
-    elements["score-caption"].textContent = caption;
-    elements["preview-scope"].textContent = scope;
     image.id = "score-image";
-    image.alt = `${rangeFor(system.measureIds)}的带指法谱面，${system.staffCount === 2
-      ? "包含上下两条谱表" : "包含一条谱表"}。`;
-    elements["score-scroll"].replaceChildren(image);
-    elements["score-scroll"].scrollLeft = 0;
-    elements["score-preview"].classList.add("entering");
-    announce("预览已就绪，指法写回核对成功。");
+    image.alt = rangeFor(system.measureIds) + "的带指法谱面，" + (system.staffCount === 2 ? "包含上下两条谱表" : "包含一条谱表");
+    const item = remember({
+      id: data.resultId, key, image, previewUrl, verified: true, marks, row: system.measureIds,
+      signature: JSON.stringify(selectedIds.map(id => marks[id])),
+      downloads: { pdf: URL.createObjectURL(pdf), musicXml: URL.createObjectURL(xml) },
+      summary: summary() + (mode === "beginner" ? " · " + planName(key) : ""),
+      caption: "预览" + rangeFor(system.measureIds) + " · 本行" + annotationRanges(system) + "已加指法",
+      scope: "下载保留整页，仅对" + rangeFor(selectedIds) + "添加本次指法。",
+    });
+    present(item, item !== previous && item.key === key);
   } catch (error) {
     if (!finishRequest(request)) return;
-    state.generationError = error instanceof WorkflowError ? error.message : "生成失败，请重试。";
+    state.generationError = error instanceof WorkflowError ? error.message : planName(key) + "生成失败，请重试。";
     announce(state.generationError);
+    render();
   }
-  render();
 }
+
+elements.plans.addEventListener("change", event => {
+  strategy = event.target.value;
+  void generate();
+});
+elements.compare.addEventListener("click", () => {
+  comparing = !comparing;
+  void generate();
+});
 
 elements["sheet-file"].addEventListener("change", ({ currentTarget: input }) => {
   const file = input.files[0];
@@ -439,7 +577,7 @@ elements["sheet-file"].addEventListener("change", ({ currentTarget: input }) => 
   elements["file-status"].dataset.error = String(!valid);
   if (valid) {
     cancelRequest();
-    invalidateResult();
+    resetCandidates();
     state.file = file;
     state.score = null;
     state.settings.right = "";
@@ -460,6 +598,7 @@ elements.settings.addEventListener("change", ({ target }) => {
     start: Number(elements["start-measure"].value),
     end: Number(elements["end-measure"].value),
     hand: elements.settings.elements.hand.value,
+    handSize: elements.settings.elements.handSize.value,
     version: elements.settings.elements.version.value,
     right: state.settings.right,
     left: state.settings.left,
@@ -474,8 +613,10 @@ elements.settings.addEventListener("change", ({ target }) => {
   const previousResult = state.result;
   state.settings = settings;
   cancelRequest();
-  invalidateResult();
-  state.generationError = "";
+  if (!state.editSettings) {
+    resetCandidates();
+    state.generationError = "";
+  }
   render();
   const rangeMessage = elements["range-status"].textContent;
   announce(previousResult ? `${rangeMessage}，原预览已失效。` : rangeMessage);
@@ -485,6 +626,10 @@ elements.previous.addEventListener("click", event => {
   if (state.step === 0 || event.detail > 1) return;
   const interrupted = state.request?.kind;
   cancelRequest();
+  if (state.editSettings && !sameSettings(state.editSettings)) {
+    resetCandidates();
+    state.generationError = "";
+  }
   state.editSettings = null;
   showStep(state.step - 1, event.detail > 0);
   if (interrupted) announce(interrupted === "recognition" ? "已返回，识谱已取消。" : "已返回，生成已取消。");
@@ -502,7 +647,8 @@ elements.next.addEventListener("click", event => {
   } else if (state.step === 2 && state.editSettings && canGenerate()) {
     if (state.result && sameSettings(state.editSettings)) return;
     panels[2].querySelector("h1").focus();
-    void generate(true);
+    resetCandidates();
+    void generate();
   } else if (state.step === 2 && state.result) {
     state.confirmedId = state.result.id;
     showStep(3, animate);
@@ -515,7 +661,7 @@ elements["retry-recognition"].addEventListener("click", () => {
 });
 elements["retry-generation"].addEventListener("click", () => {
   elements["preview-heading"].focus();
-  void generate(true);
+  void generate();
 });
 elements["edit-result"].addEventListener("click", () => {
   if (state.request || (!state.result && !state.generationError)) return;
@@ -524,7 +670,11 @@ elements["edit-result"].addEventListener("click", () => {
   elements["start-measure"].focus();
 });
 elements["cancel-edit"].addEventListener("click", () => {
+  state.settings = state.editSettings;
   state.editSettings = null;
+  for (const name of ["hand", "handSize", "version"]) elements.settings.elements[name].value = state.settings[name];
+  elements["start-measure"].value = state.settings.start;
+  elements["end-measure"].value = state.settings.end;
   render();
   elements["edit-result"].focus();
 });

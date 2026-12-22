@@ -5,6 +5,7 @@ import base64
 import binascii
 from collections import OrderedDict
 from importlib.util import find_spec
+from hashlib import sha256
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -403,6 +404,14 @@ def four_step_result(server, source, output, prepared, work):
            and is_attack(note) and written_marks(note) != written_marks(after[position])}
     if not ids:
         raise WorkflowError("此选段没有新增指法，请调整选段或手别。")
+    # 按选段中的实际起音和指法比较候选，排除排版、穿指标记及文件元数据。
+    by_measure = {f"m{i}": [] for i in range(start, end + 1)}
+    for position, note in before.items():
+        measure = f"m{position[3]}"
+        if position[:3] in lanes and measure in by_measure and is_attack(note):
+            by_measure[measure].append(written_marks(after[position])[0])
+    signatures = {key: sha256(json.dumps(values).encode()).hexdigest()
+                  for key, values in by_measure.items()}
     result_id = uuid4().hex
     base = f"/api/results/{result_id}/"
     musicxml = work / "fingering.musicxml"
@@ -427,7 +436,7 @@ def four_step_result(server, source, output, prepared, work):
     if not any(system["annotatedMeasureIds"] for system in systems):
         raise WorkflowError("没有生成可预览的指法谱行。")
     server.publish(result_id, assets)
-    return {"resultId": result_id, "writebackVerified": True, "systems": systems,
+    return {"measureSignatures": signatures, "resultId": result_id, "writebackVerified": True, "systems": systems,
             "downloads": {"pdfUrl": base + "piano-fingering.pdf",
                           "musicXmlUrl": base + "piano-fingering.musicxml"}}
 
@@ -476,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             available = tools()
             self.send_json({"app": "piano-fingering-assistant", "workflowVersion": WORKFLOW_VERSION,
-                            "autoHandRouting": True,
+                            "autoHandRouting": True, "strategySupport": True,
                             **{key: bool(value) for key, value in available.items()},
                             "fingeringModes": ENGINE_HANDS if available["generate"] else {}})
         elif path.startswith("/api/results/"):
