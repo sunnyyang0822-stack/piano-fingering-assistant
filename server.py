@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 from omr.recognize import recognize as recognize_score
+from fingering.hand_profiles import validate_hand_size
 from fingering.hand_routing import note_hands
 from fingering.verification import is_attack, note_positions, verify_manifest, verify_writeback, written_marks
 from fingering_routes import MODES, SELECTIONS, candidate_routes, resolve_route, route_choices
@@ -222,12 +223,32 @@ def recognize(executable, image, work):
     raise WorkflowError(messages.get(code, "识谱失败。请使用清晰、正向、白底的单页截图。"))
 
 
+def generation_options(mode, payload):
+    """校验手型与策略，旧请求沿用命令行的默认参数。"""
+    try:
+        size = validate_hand_size(payload.get("handSize", "M"))
+    except ValueError:
+        raise WorkflowError("请选择有效的手型大小。") from None
+    strategy = payload.get("strategy", "recommended")
+    if strategy not in ("recommended", "fewer_shifts", "fewer_crossings"):
+        raise WorkflowError("请选择有效的指法方案。")
+    if mode == "original" and strategy != "recommended":
+        raise WorkflowError("少换位和少穿指仅适用于初学者版。")
+    if "handSize" not in payload and "strategy" not in payload:
+        return []
+    options = ["--hand-size", size]
+    if mode == "beginner":
+        options.extend(("--strategy", strategy))
+    return options
+
+
 def generation_request(score, payload):
     start, end = payload.get("start"), payload.get("end")
     mode = payload.get("mode", "original")
     selection = payload.get("hand", "right")
-    if mode not in MODES or not isinstance(selection, str) or selection not in SELECTIONS:
+    if not isinstance(mode, str) or mode not in MODES or not isinstance(selection, str) or selection not in SELECTIONS:
         raise WorkflowError("请选择有效的手别和指法版本。")
+    generation_options(mode, payload)
     if not all(type(value) is int for value in (start, end)) or start < 1 or not 4 <= end - start + 1 <= 8:
         raise WorkflowError("请选择连续的 4–8 小节。")
     hands = SELECTIONS[selection]
@@ -271,7 +292,7 @@ def generate(executable, before, payload, work, prepared=None):
     message = f"{label}指法生成失败，请重新选择片段。"
     args = ["-m", "fingering", source, "--start", primary.numbers[0], "--end", primary.numbers[-1],
             "--mode", mode, "--output", output, "--annotation-plan", report,
-            "--respect-hand-markings"]
+            "--respect-hand-markings", *generation_options(mode, payload)]
     if payload.get("workflowVersion") == WORKFLOW_VERSION:
         args.append("--explicit-route")
     if hand != "right":

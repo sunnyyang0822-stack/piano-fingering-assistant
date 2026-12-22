@@ -46,6 +46,44 @@ class GenerationVerificationTest(unittest.TestCase):
                 self.generate()
         self.assertIn(expected_position, log.getvalue())
 
+    def test_invalid_generation_options_stop_before_cli(self):
+        for changes in ({"mode": []}, {"handSize": None}, {"handSize": "s"}, {"handSize": "XL"},
+                        {"handSize": ["M"]}, {"strategy": None}, {"strategy": "other"},
+                        {"strategy": {}}, {"strategy": "fewer_shifts"}, {"strategy": "fewer_crossings"}):
+            with self.subTest(changes=changes), patch.object(server, "run") as run:
+                with self.assertRaises(server.WorkflowError):
+                    self.generate(**changes)
+                run.assert_not_called()
+
+    def test_generation_command_options(self):
+        # 只截取命令，不伪造算法结果或核验成功。
+        class CommandCaptured(Exception):
+            pass
+
+        def command(**changes):
+            with patch.object(server, "run", side_effect=CommandCaptured) as run:
+                with self.assertRaises(CommandCaptured):
+                    self.generate(**changes)
+                return run.call_args.args[1]
+
+        for mode in ("original", "beginner"):
+            legacy = command(mode=mode)
+            self.assertNotIn("--hand-size", legacy)
+            self.assertNotIn("--strategy", legacy)
+            for size in "SML":
+                with self.subTest(mode=mode, size=size):
+                    args = command(mode=mode, handSize=size)
+                    self.assertEqual(args[args.index("--hand-size") + 1], size)
+                    if mode == "original":
+                        self.assertNotIn("--strategy", args)
+                    else:
+                        self.assertEqual(args[args.index("--strategy") + 1], "recommended")
+        for strategy in ("recommended", "fewer_shifts", "fewer_crossings"):
+            args = command(mode="beginner", strategy=strategy)
+            self.assertEqual(args[args.index("--hand-size") + 1], "M")
+            self.assertEqual(args[args.index("--strategy") + 1], strategy)
+        self.assertNotIn("--strategy", command(strategy="recommended"))
+
     def test_normal_output_and_repeated_attacks(self):
         for mode in ("original", "beginner"):
             with self.subTest(mode=mode):
