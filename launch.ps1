@@ -11,6 +11,21 @@ function Get-PianoService {
     }
 }
 
+function Test-PianoService($Status) {
+    return ($Status.app -eq 'piano-fingering-assistant' -and $Status.workflowVersion -eq 4 -and
+        $Status.autoHandRouting -and $Status.strategySupport -and $Status.libraryVersion -eq 1)
+}
+
+# 同一台电脑可能保留多份支持曲谱库的发行版，只复用本目录启动的服务。
+function Test-PianoDirectory([int]$Number) {
+    $listener = Get-NetTCPConnection -State Listen -LocalAddress '127.0.0.1' -LocalPort $Number -ErrorAction SilentlyContinue
+    if (!$listener) { return $false }
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
+    return $process.CommandLine -like ('*"' + [WildcardPattern]::Escape($script) + '"*')
+}
+
+$mutex = [Threading.Mutex]::new($false, 'Local\PianoFingeringAssistantLaunch')
+$locked = $false
 try {
     Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
     $config = Join-Path $PSScriptRoot 'launch.local.psd1'
@@ -23,15 +38,33 @@ try {
             [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
         }
     }
-    $server = Get-PianoService
-    # Keep downloads on an older, still-running service available during an upgrade.
-    while ($Port -lt 8775 -and !$PSBoundParameters.ContainsKey('Port') -and $server.app -eq 'piano-fingering-assistant' -and
-        $server.workflowVersion -eq 4 -and (!$server.autoHandRouting -or !$server.strategySupport)) {
-        $Port++
-        $url = "http://127.0.0.1:$Port/"
-        $server = Get-PianoService
+    $script = Join-Path $PSScriptRoot 'server.py'
+    try { $locked = $mutex.WaitOne(30000) }
+    catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (!$locked) { throw '启动超时，请稍后重试。' }
+
+    $ports = if ($PSBoundParameters.ContainsKey('Port')) { @($Port) } else { 8765..8775 }
+    $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    $free = $null
+    $server = $null
+    foreach ($number in $ports) {
+        if ($number -notin $listeners.Port) {
+            if (!$free) { $free = $number }
+            continue
+        }
+        $url = "http://127.0.0.1:$number/"
+        if (!(Test-PianoDirectory $number)) { continue }
+        $candidate = Get-PianoService
+        if (Test-PianoService $candidate) {
+            $server = $candidate
+            $Port = $number
+            break
+        }
     }
     if (!$server) {
+        if (!$free) { throw '端口已占用，未找到可用的新版服务。' }
+        $Port = $free
+        $url = "http://127.0.0.1:$Port/"
         $pythonArgs = @()
         $python = $settings['PYTHON_EXE']
         if (!$python) {
@@ -45,12 +78,11 @@ try {
                 $python = (Get-Command python.exe).Source
             }
         }
-        $script = Join-Path $PSScriptRoot 'server.py'
         $pythonArgs += @(('"' + $script + '"'), '--port', $Port)
         $logFolder = Join-Path $env:LOCALAPPDATA 'PianoFingeringAssistant'
         New-Item -ItemType Directory -Force -Path $logFolder | Out-Null
         $logId = [guid]::NewGuid().ToString('N')
-        $serviceProcess = Start-Process -FilePath $python -ArgumentList $pythonArgs -WindowStyle Hidden -PassThru `
+        $serviceProcess = Start-Process -FilePath $python -ArgumentList $pythonArgs -WindowStyle Hidden -PassThru -WorkingDirectory $PSScriptRoot `
             -RedirectStandardOutput (Join-Path $logFolder "$logId.out.log") `
             -RedirectStandardError (Join-Path $logFolder "$logId.err.log")
         for ($attempt = 0; !$server -and $attempt -lt 25; $attempt++) {
@@ -60,12 +92,11 @@ try {
         }
         if (!$server) { throw "Local service did not start. Logs: $logFolder" }
     }
-    if ($server.app -ne 'piano-fingering-assistant') {
-        throw "Port $Port is occupied by another program."
+    if (!(Test-PianoService $server) -or !(Test-PianoDirectory $Port)) {
+        throw '本机服务版本不匹配，请检查桌面入口。'
     }
-    if ($server.workflowVersion -ne 4 -or !$server.autoHandRouting -or !$server.strategySupport) {
-        throw "Port $Port is running an older Piano Fingering Assistant workflow. Close that service or choose another port."
-    }
+    $mutex.ReleaseMutex()
+    $locked = $false
     if ($NoBrowser) { return $url }
     $edge = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
@@ -81,4 +112,7 @@ try {
     $shell = New-Object -ComObject WScript.Shell
     $shell.Popup("无法启动钢琴指法助手。$($_.Exception.Message)", 0, '钢琴指法助手', 16) | Out-Null
     exit 1
+} finally {
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
 }

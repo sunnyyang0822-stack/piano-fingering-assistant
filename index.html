@@ -7,205 +7,175 @@
   <link rel="stylesheet" href="prototype/styles.css">
   <script src="prototype/app.js" defer></script>
 </head>
-<body>
-  <header class="topbar">
-    <svg class="scene" viewBox="0 0 560 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      <defs>
-        <linearGradient id="sky" x2="0" y2="1">
-          <stop stop-color="#0c193d"/><stop offset=".28" stop-color="#254590"/><stop offset=".5" stop-color="#7899ef"/>
-          <stop offset=".61" stop-color="#ffd1af"/><stop offset=".7" stop-color="#466abd"/><stop offset="1" stop-color="#101e46"/>
-        </linearGradient>
-        <radialGradient id="halo"><stop stop-color="#fff1c7" stop-opacity=".75"/><stop offset=".36" stop-color="#ffde9b" stop-opacity=".22"/><stop offset="1" stop-color="#ffd9a7" stop-opacity="0"/></radialGradient>
-        <linearGradient id="water" x2="0" y2="1"><stop stop-color="#97b6ff"/><stop offset=".44" stop-color="#345cb4"/><stop offset="1" stop-color="#081739"/></linearGradient>
-        <linearGradient id="ivory" x2=".15" y2="1"><stop stop-color="#748ccb"/><stop offset=".32" stop-color="#cbdcff"/><stop offset=".88" stop-color="#fff9ec"/><stop offset="1" stop-color="#d7dcf8"/></linearGradient>
-        <linearGradient id="ebony" x2="0" y2="1"><stop stop-color="#040b24"/><stop offset="1" stop-color="#253c79"/></linearGradient>
-        <path id="glint" d="M0-10 Q1-1 7 0 Q1 1 0 10 Q-1 1-7 0 Q-1-1 0-10" fill="#fff4d3"/>
-        <path id="quaver" d="M0 0v-29q14 7 8 18 0-8-5-9V0c1 9-15 12-15 5Q-12-2 0 0" fill="#ffebbd"/>
-        <path id="staff-line" d="M-40 311C112 222 97 444 286 381S440 181 600 213"/>
-      </defs>
-      <path fill="url(#sky)" d="M0 0H560V900H0z"/>
-      <g id="stars" fill="#f4f6ff"></g>
-      <path d="M387 142l88-64-81 61z" fill="#dfeaff" opacity=".55"/>
-      <circle cx="327" cy="293" r="210" fill="url(#halo)"/>
-      <circle cx="327" cy="293" r="70" fill="#fff3d3"/>
-      <g opacity=".28" fill="#dae5ff">
-        <path d="M-40 348q40-30 68-13 27-52 86-13l40 3 45 16zM350 324l58-6q20-31 56-15 48-44 116-28v48z"/>
-        <path d="M68 379l180-5-100 10zM233 337l132-3 53 5zM360 409l160-8-35 8z"/>
-      </g>
-      <g fill="none" stroke="#ffeac5" stroke-width="1" opacity=".45">
-        <use href="#staff-line"/><use href="#staff-line" y="9"/><use href="#staff-line" y="18"/><use href="#staff-line" y="27"/><use href="#staff-line" y="36"/>
-      </g>
-      <g class="melody">
-        <use href="#quaver" transform="translate(75 319) rotate(14) scale(.9)"/>
-        <use href="#quaver" transform="translate(205 407) rotate(-12) scale(.72)"/>
-        <use href="#quaver" transform="translate(362 365) rotate(18) scale(.86)"/>
-        <path d="M117 379v-39l31 12v38c0 9-16 12-16 5 0-5 7-8 13-7v-29l-25-10v30c0 8-15 11-15 5 0-5 7-8 12-7z" fill="#ffe8ad"/>
-        <path d="M431 298v-42l33-14v42c0 9-17 12-17 5 0-5 7-8 14-7v-29l-27 11v34c0 9-17 12-17 5 0-5 7-8 14-7z" fill="#ffe8ad"/>
-      </g>
-      <use href="#glint" x="129" y="244"/><use href="#glint" x="95" y="446"/><use href="#glint" x="399" y="180"/><use href="#glint" x="290" y="423"/>
-      <path fill="#8595d8" d="M0 457l66-44 99 71 33-13 63 27 49-22 46 13 86-49 40 18 78-61v166H0"/>
-      <path fill="#4966ac" d="M0 410q50 40 92 50t122 60l104 12 62-24 32 4q84-63 148-60v107H0"/>
-      <path fill="#203e84" d="M0 480q52-10 105 31l103 25 140 8 117-32 95-38v82H0"/>
-      <path fill="url(#water)" d="M0 543h560v320H0z"/>
-      <g id="ripples"></g>
-      <path d="M0 508q59 9 105 32l85 14-110 4 67 18-147 4zM560 502l-129 39-34 12 100 2-50 8 113 7z" fill="#10285d"/>
-      <path fill="#091737" d="M0 615Q95 685 206 690T450 614L560 585V900H0"/>
-      <g id="keys"></g>
-      <g fill="#07122b" transform="translate(183 697)">
-        <path d="M-23 0q-10-19 4-47l6-15q-11-8-10-20l3-17 11 12q10-3 20 0l11-10 1 22q-1 9-12 15Q2-49 15-24L23-2Q7 6-23 0"/>
-        <path d="M-13-4C-56 5-96-45-79-62c14-12 15 10 3 16" fill="none" stroke="#07122b" stroke-width="8" stroke-linecap="round"/>
-        <path fill="none" stroke="#ffc98b" stroke-width="1.6" d="M-20-98l11 12q10-3 20 0l11-10 1 21q-1 9-12 15Q2-49 15-24"/>
-        <path d="M-14-59q12 5 26-1l1 5q-15 6-29 1z" fill="#ffbd76"/>
-      </g>
-    </svg>
-    <div class="brand">
-      <svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#fff"/><path fill="none" d="M6 7h24v22H6zM14 7v22m8-22v22" stroke="#162c63"/><path d="M14 7v13m8-13v13" stroke="#162c63" stroke-width="4.5"/></svg>
-      钢琴指法助手
-    </div>
+<body class="home">
+  <p class="sr-only" id="announcement" role="status" aria-atomic="true"></p>
+  <header>
+    <button class="brand" data-page="home"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>钢琴指法助手</button>
+    <nav aria-label="主导航">
+      <button data-page="home" aria-current="page">首页</button>
+      <button data-page="mine">我的</button>
+    </nav>
   </header>
-
-  <main class="shell">
-    <ol class="progress" aria-label="流程进度">
-      <li aria-current="step"><span aria-hidden="true">1</span>上传乐谱</li>
-      <li><span aria-hidden="true">2</span>识谱设置</li>
-      <li><span aria-hidden="true">3</span>预览结果</li>
-      <li><span aria-hidden="true">4</span>下载练习谱</li>
-    </ol>
-    <p class="sr-only" id="announcement" role="status" aria-atomic="true"></p>
-
-    <div class="workspace">
-      <section class="step" aria-labelledby="upload-heading">
-        <h1 id="upload-heading" tabindex="-1">上传乐谱</h1>
-        <p class="intro">选择一张清晰、正向的单页五线谱图片。</p>
-        <div class="file-actions">
-          <label class="button file-button">
-            <svg class="upload-icon" width="68" height="66" viewBox="0 0 68 66" fill="none" aria-hidden="true">
-              <rect x="6" y="12" width="38" height="46" rx="6" fill="#b8cdff" transform="rotate(-12 25 35)"/>
-              <rect x="17" y="5" width="38" height="48" rx="6" fill="white" stroke="currentColor" stroke-width="2.2"/>
-              <path d="M33 33V20l12-3v13M33 23l12-3" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
-              <g fill="currentColor"><ellipse cx="30" cy="33" rx="4.3" ry="3.5"/><ellipse cx="42" cy="30" rx="4.3" ry="3.5"/><circle cx="53" cy="48" r="14"/></g>
-              <path class="arrow" d="M53 55V41m-6 6 6-6 6 6" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-              <path class="tick" d="m47 48 4 4 8-9" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <strong id="file-label">点击选择图片</strong>
-            <span id="file-status" class="status">或将图片拖到这里</span>
-            <small>PNG · JPG</small>
-            <input id="sheet-file" type="file" accept=".png,.jpg,.jpeg" aria-labelledby="file-label" aria-describedby="file-status">
-          </label>
+  <main id="main">
+    <section id="home">
+      <h1 tabindex="-1">给乐谱标上<em>指法</em></h1>
+      <p>上传乐谱，选好练习范围，<br class="mobile">生成带指法的练习谱。</p>
+      <div class="center">
+        <button class="btn primary" data-page="work"><span id="start">开始标注</span><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        <button class="btn" data-page="mine">我的曲谱</button>
+      </div>
+      <button id="new" class="link" hidden>新建标注</button>
+    </section>
+    <section id="work" hidden>
+      <ol class="flow" aria-label="标注进度">
+        <li><b>1</b>上传乐谱</li>
+        <li><b>2</b>识谱设置</li>
+        <li><b>3</b>预览结果</li>
+        <li><b>4</b>下载练习谱</li>
+      </ol>
+      <section class="step narrow">
+        <h1 tabindex="-1">上传乐谱</h1>
+        <label class="drop file-button">
+          <span id="file-label">将乐谱图片拖到这里</span>
+          <span id="choose" class="btn">选择图片</span>
+          <span class="minor" id="file-status">支持 PNG、JPG 格式的单页乐谱</span>
+          <input id="sheet-file" type="file" accept=".png,.jpg,.jpeg" aria-labelledby="choose" aria-describedby="file-status">
+        </label>
+      </section>
+      <section class="step narrow" hidden>
+        <div class="between">
+          <h1 tabindex="-1">识谱和设置</h1>
+          <span id="recognized" class="ready" hidden>识谱完成</span>
         </div>
-      </section>
-
-      <section class="step" aria-labelledby="recognition-heading" hidden>
-        <h1 id="recognition-heading" tabindex="-1">识谱和设置</h1>
-        <p id="recognition-status" class="status operation-status"></p>
-        <button id="retry-recognition" class="button" type="button" hidden>重试识谱</button>
-        <div id="recognition-settings" hidden></div>
-      </section>
-
-      <section class="step" aria-labelledby="preview-heading" hidden>
-        <h1 id="preview-heading" tabindex="-1">预览结果</h1>
-        <div id="comparison" hidden>
-          <div class="summary-row">
-            <p id="preview-summary"></p>
-            <button type="button" class="button compare" id="compare">查看原版</button>
-          </div>
-          <fieldset id="plans">
-            <legend class="sr-only">指法方案</legend>
-            <div class="choices">
-              <label><input type="radio" name="strategy" value="recommended" checked>推荐方案</label>
-              <label><input type="radio" name="strategy" value="fewer_shifts">少换位</label>
-              <label><input type="radio" name="strategy" value="fewer_crossings">少穿指</label>
+        <p class="status" id="recognition-status" role="status" hidden></p>
+        <button class="btn" id="retry-recognition" hidden>重试识谱</button>
+        <form id="settings" hidden>
+          <div class="between range"><h2>练习范围</h2><strong id="range-status" aria-live="polite"></strong></div>
+          <p id="range-hint" class="minor"></p>
+          <div class="settings">
+            <div>
+            <label class="minor" for="start-measure">起始小节</label>
+            <div class="stepper">
+              <button type="button" data-shift="-1" aria-label="起始小节前移"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+              <input id="start-measure" inputmode="numeric" autocomplete="off" aria-describedby="range-hint">
+              <button type="button" data-shift="1" aria-label="起始小节后移"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
             </div>
-            <p id="plan-hint" class="scope-note" role="status"></p>
-          </fieldset>
+          </div>
+            <div>
+            <label class="minor" for="end-measure">结束小节</label>
+            <div class="stepper">
+              <button type="button" data-shift="-1" aria-label="结束小节前移"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+              <input id="end-measure" inputmode="numeric" autocomplete="off" aria-describedby="range-hint">
+              <button type="button" data-shift="1" aria-label="结束小节后移"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+            </div>
+          </div>
+            <div>
+            <h2 id="hand-title">演奏手别</h2>
+            <div class="segment" role="group" aria-labelledby="hand-title">
+              <label><input type="radio" name="hand" value="right" checked><span>仅右手</span></label>
+              <label><input type="radio" name="hand" value="left"><span>仅左手</span></label>
+              <label><input type="radio" name="hand" value="both"><span>双手</span></label>
+            </div>
+          </div>
+            <div>
+            <h2 id="handSize-title">手型大小</h2>
+            <div class="segment" role="group" aria-labelledby="handSize-title">
+              <label><input type="radio" name="handSize" value="S"><span>偏小</span></label>
+              <label><input type="radio" name="handSize" value="M" checked><span>标准</span></label>
+              <label><input type="radio" name="handSize" value="L"><span>偏大</span></label>
+            </div>
+          </div>
+          </div>
+          <div id="hand-routes" hidden>
+            <p id="route-status" role="status"></p>
+            <label id="route-field-right">右手旋律 <select id="route-right"></select></label>
+            <label id="route-field-left">左手旋律 <select id="route-left"></select></label>
+          </div>
+        </form>
+      </section>
+      <section class="step" hidden>
+        <div class="bar">
+          <div><h1 tabindex="-1">预览指法</h1><p class="sub" id="preview-summary"></p></div>
+          <button id="swap" class="btn tone" hidden><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h17l-4-4m5 12H4l4 4"/></svg>换一套指法</button>
+          <div class="count" id="plans" hidden>
+            <button id="prev-plan" aria-label="上一套指法"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg></button>
+            <span id="plan-count" aria-live="polite"></span>
+            <button id="next-plan" aria-label="下一套指法"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg></button>
+          </div>
         </div>
-        <p id="generation-status" class="status operation-status" hidden></p>
-        <button id="retry-generation" class="button" type="button" hidden>重试生成</button>
-        <figure id="score-preview" hidden>
-          <figcaption id="score-caption"></figcaption>
-          <div class="score-scroll" id="score-scroll" role="region" aria-label="预览谱行，可横向滚动" tabindex="0"></div>
-          <p id="preview-scope" class="scope-note"></p>
-          <p id="verification" class="verification" hidden>指法写回核对成功</p>
-        </figure>
-        <div id="regeneration" hidden>
-          <h2>调整生成设置</h2>
-          <p id="regeneration-hint" class="intro">调整选段、手别、手型或指法版本后，可生成新预览。</p>
-          <div id="regeneration-settings"></div>
+        <p id="generation-status" class="status" role="status" hidden></p>
+        <button class="btn" id="retry-generation" hidden>重新尝试</button>
+        <div class="frame" id="score-preview" hidden>
+          <strong class="minor" id="score-caption"></strong>
+          <div class="sheet" id="score-scroll" role="region" aria-label="预览谱行，可横向滚动" tabindex="0"></div>
+          <div class="between meta">
+            <span id="verification" class="ready">指法标注已核对</span>
+            <span class="minor">下载保留完整乐谱，仅标注所选小节。</span>
+          </div>
+          <p id="plan-hint" class="sub" role="status"></p>
         </div>
       </section>
-
-      <section class="step" aria-labelledby="download-heading" hidden>
-        <h1 id="download-heading" tabindex="-1">练习谱已就绪</h1>
-        <p id="download-summary" class="intro"></p>
-        <p id="download-scope" class="scope-note"></p>
-        <p class="verification">指法写回核对成功</p>
-        <div class="download-actions">
-          <a class="button primary" id="download-pdf" aria-label="下载 PDF" download><b>PDF</b><span>适合打印、直接练习</span></a>
-          <a class="button" id="download-musicxml" aria-label="下载 MusicXML" download><b>MusicXML</b><span>可在制谱软件中编辑</span></a>
+      <section class="step narrow" hidden>
+        <h1 tabindex="-1">练习谱已就绪</h1>
+        <p class="sub" id="download-summary"></p>
+        <div class="notice">
+          <span id="save-status" role="status"></span>
+          <button id="retry-save" class="link" hidden>重试保存</button>
+        </div>
+        <div class="downloads">
+          <a class="btn primary" id="download-pdf" download><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>下载 PDF</a>
+          <a class="btn" id="download-musicxml" download><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>下载 MusicXML</a>
         </div>
       </section>
-
-      <footer class="navigation">
-        <span class="step-count" id="step-count">第 1 步 / 共 4 步</span>
-        <div class="navigation-actions">
-          <button class="button" id="previous" type="button" hidden>上一步</button>
-          <button class="button" id="edit-result" type="button" hidden>调整设置</button>
-          <button class="button" id="cancel-edit" type="button" hidden>取消</button>
-          <button class="button primary" id="next" type="button" disabled>下一步：识谱</button>
+    </section>
+    <section id="mine" hidden>
+      <h1 tabindex="-1">我的曲谱</h1>
+      <p class="sub">保存在这台电脑上</p>
+      <div id="library-status" class="empty" role="status">
+        <h2 id="library-heading"></h2>
+        <p id="library-message"></p>
+        <button id="reload" class="btn" hidden>重新加载</button>
+      </div>
+      <div id="list" class="list" hidden>
+        <div class="row head"><span>曲名</span><span>练习设置</span><span>保存时间</span></div>
+        <div id="rows"></div>
+      </div>
+    </section>
+    <section id="detail" hidden>
+      <div class="bar">
+        <h1 id="score-name" tabindex="-1"></h1>
+        <div id="manage" hidden><button class="link" id="rename">重命名</button><button class="danger" id="delete">删除曲谱</button></div>
+      </div>
+      <p class="sub" id="detail-summary"></p>
+      <p class="status" role="status" id="detail-status"></p>
+      <button class="btn" id="retry-detail" hidden>重新加载</button>
+      <div id="saved" hidden>
+        <strong class="minor">仅预览一行</strong>
+        <div class="sheet" id="saved-scroll" role="region" aria-label="已保存的预览谱行，可横向滚动" tabindex="0"></div>
+        <div class="downloads">
+          <a class="btn primary" id="saved-pdf" download><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>下载 PDF</a>
+          <a class="btn" id="saved-musicxml" download><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>下载 MusicXML</a>
         </div>
-      </footer>
-    </div>
+      </div>
+    </section>
   </main>
-
-  <form id="settings" class="settings" hidden novalidate>
-    <fieldset>
-      <legend>练习选段</legend>
-      <p id="available-range" class="scope-note"></p>
-      <div class="range-inputs">
-        <label>起始小节 <select id="start-measure" aria-describedby="available-range range-status"></select></label>
-        <label>结束小节 <select id="end-measure" aria-describedby="available-range range-status"></select></label>
+  <footer hidden>
+    <div class="actions">
+      <button id="previous" class="back"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg><span></span></button>
+      <button id="next" class="btn primary"><span></span><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+    </div>
+  </footer>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="prompt-form">
+      <h2 id="dialog-title"></h2>
+      <p class="sub" id="dialog-message"></p>
+      <input id="name" aria-label="曲名" maxlength="80" autocomplete="off">
+      <p id="dialog-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="cancel">取消</button>
+        <button class="btn primary" id="accept">确定</button>
       </div>
-      <p id="range-status" class="status"></p>
-    </fieldset>
-    <fieldset>
-      <legend>练习手别</legend>
-      <div class="choices">
-        <label><input type="radio" name="hand" value="right" checked>仅右手</label>
-        <label><input type="radio" name="hand" value="left">仅左手</label>
-        <label><input type="radio" name="hand" value="both">双手</label>
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend>手型大小</legend>
-      <div class="choices">
-        <label><input type="radio" name="handSize" value="S">偏小</label>
-        <label><input type="radio" name="handSize" value="M" checked>标准</label>
-        <label><input type="radio" name="handSize" value="L">偏大</label>
-      </div>
-      <p class="scope-note">不确定时，选择标准即可。</p>
-    </fieldset>
-    <fieldset id="hand-routes" hidden>
-      <legend>选择旋律</legend>
-      <div class="route-fields">
-        <div id="route-field-right">
-          <label for="route-right">右手</label>
-          <select id="route-right" aria-describedby="route-status"></select>
-        </div>
-        <div id="route-field-left">
-          <label for="route-left">左手</label>
-          <select id="route-left" aria-describedby="route-status"></select>
-        </div>
-      </div>
-      <p id="route-status" class="status" role="status"></p>
-    </fieldset>
-    <fieldset>
-      <legend>指法版本</legend>
-      <div class="choices">
-        <label><input type="radio" name="version" value="original" checked>原版</label>
-        <label><input type="radio" name="version" value="beginner">初学者版</label>
-      </div>
-      <p class="scope-note" id="version-hint"></p>
-    </fieldset>
-  </form>
+    </form>
+  </dialog>
 </body>
 </html>
