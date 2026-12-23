@@ -12,6 +12,8 @@ from pianoplayer.musicxml_io import (
     noteseq_from_part, parse_musicxml,
 )
 
+from .hand_profiles import validate_hand_size
+
 
 @dataclass
 class Line:
@@ -150,7 +152,9 @@ def select_line(score: ScoreInfo, part: int, staff: int, voice: str | None,
                 measures, voice, release_times)
 
 
-def original_fingers(line: Line, start: int, end: int, hand: str = "right") -> list[int]:
+def original_fingers(line: Line, start: int, end: int, hand: str = "right",
+                     hand_size: str = "M") -> list[int]:
+    hand_size = validate_hand_size(hand_size)
     target_ids = {id(note) for note in line.target}
     for depth in (0, 9):
         # An incomplete first pass must not turn its partial assignments into anchors.
@@ -159,7 +163,7 @@ def original_fingers(line: Line, start: int, end: int, hand: str = "right") -> l
                    if id(original) in target_ids]
         options = AnnotateOptions(filename="", start_measure=start, n_measures=end - start + 1,
                                   right_only=hand == "right", left_only=hand == "left",
-                                  quiet=True, hand_size="M", depth=depth)
+                                  quiet=True, hand_size=hand_size, depth=depth)
         sequences = (sequence, None) if hand == "right" else (None, sequence)
         generate_hands(options, *sequences)
         missing = next((note for note in targets if note.fingering not in (1, 2, 3, 4, 5)), None)

@@ -3,10 +3,12 @@
 from bisect import bisect_left
 from dataclasses import dataclass, replace
 from math import inf
+from typing import NamedTuple
 
 from pianoplayer.hand import Hand
 from pianoplayer.models import INote
 
+from .hand_profiles import validate_hand_size
 from .score import Line
 
 # Onsets, rests and the threshold below are measured in quarter notes.
@@ -50,20 +52,80 @@ def transition(hand: Hand, previous: INote, current: INote,
                       rest, crossing)
 
 
-def beginner_fingers(line: Line, original: list[int], rests: list[bool],
-                     side: str = "right") -> list[int]:
-    hand = Hand(line.target, side=side, size="M")
-    # Mirror copies for the upstream costs, leaving the real pitches and XML mapping intact.
-    geometry = [replace(note, x=-note.x) for note in line.target] if side == "left" else line.target
-    # At depth two the upstream movement cost evaluates one adjacent transition.
-    hand.depth = 2
-    first_choices = (original[0],) if line.target[0].is_anchor else hand.fingers
-    costs = {(finger, None): 0.12 * (finger != original[0]) for finger in first_choices}
+@dataclass(frozen=True)
+class Weights:
+    shift: float = 2.0
+    rest: float = 0.35
+    rapid: float = 4.0
+    crossing: float = 0.6
+
+
+STRATEGIES = {
+    "recommended": (),
+    "fewer_shifts": (Weights(4, 1, 6), Weights(8, 3, 10)),
+    "fewer_crossings": (Weights(crossing=3), Weights(crossing=8)),
+}
+
+
+class Quality(NamedTuple):
+    shifts: int
+    rapid: int
+    crossings: int
+    resting: int
+    total: float
+    peak: float
+
+
+def _position_preferences(notes, rests, side, *, open_start=False, open_end=False):
+    """按真实休止分句。只在五个相邻白键能唯一确定手位时给出软偏好。"""
+    preferred = [None] * len(notes)
+    start = 0
+    for end in range(1, len(notes) + 1):
+        if end < len(notes) and not rests[end]:
+            continue
+        if (start == 0 and open_start) or (end == len(notes) and open_end):
+            start = end
+            continue
+        phrase = notes[start:end]
+        if 3 <= len(phrase) <= 8 and not any(n.isBlack for n in phrase):
+            # 按白键序号计算，跨越半音和八度时仍是一键一指。
+            keys = [7 * (n.pitch // 12) + (0, 2, 4, 5, 7, 9, 11).index(n.pitch % 12)
+                    for n in phrase]
+            low, high = min(keys), max(keys)
+            if high - low == 4:
+                fingers = [1 + (k - low if side == "right" else high - k) for k in keys]
+                if all(not n.is_anchor or n.fingering == f for n, f in zip(phrase, fingers)):
+                    preferred[start:end] = fingers
+        start = end
+    return preferred
+
+
+def _selected_positions(line, rests, side):
+    # 选段可能截在连续乐句中。相邻起音若未被休止隔开，边界句保留原搜索。
+    def connected(i):
+        pair = line.sequence[i - 1:i + 1]
+        return not rest_opportunities(replace(line, target=pair))[1]
+
+    start = next(i for i, n in enumerate(line.sequence) if n is line.target[0])
+    end = start + len(line.target)
+    return _position_preferences(line.target, rests, side,
+                                 open_start=start > 0 and connected(start),
+                                 open_end=end < len(line.sequence) and connected(end))
+
+
+def _solve(line, original, rests, hand, geometry, weights, preferred):
+    def preference_cost(index, finger):
+        return 1.0 if preferred[index] is not None and preferred[index] != finger else 0.0
+
+    side = hand.LR
+    first_choices = (line.target[0].fingering,) if line.target[0].is_anchor else hand.fingers
+    costs = {(finger, None): 0.12 * (finger != original[0]) + preference_cost(0, finger)
+             for finger in first_choices}
     parents = []
 
     for index, (previous, current) in enumerate(zip(line.target, line.target[1:]), start=1):
         first_note, second_note = geometry[index - 1:index + 1]
-        choices = (original[index],) if current.is_anchor else hand.fingers
+        choices = (current.fingering,) if current.is_anchor else hand.fingers
         edges = {}
         for first, _ in costs:
             for second in choices:
@@ -73,9 +135,10 @@ def beginner_fingers(line: Line, original: list[int], rests: list[bool],
                     continue
                 move = transition(hand, previous, current, first, second, rests[index])
                 cost = 0.25 * hand.ave_velocity([first, second], [first_note, second_note])
-                cost += (0.35 if move.rest else 2.0) * move.shift
-                cost += 0.6 * (move.crossing is not None)
+                cost += (weights.rest if move.rest else weights.shift) * move.shift
+                cost += weights.crossing * (move.crossing is not None)
                 cost += 0.12 * (second != original[index])
+                cost += preference_cost(index, second)
                 edges[first, second] = (move, cost)
 
         next_costs = {}
@@ -92,7 +155,7 @@ def beginner_fingers(line: Line, original: list[int], rests: list[bool],
                 move, cost = edge
                 next_shift = index if move.shift else (last_shift if recent else None)
                 next_state = (second, next_shift)
-                total = cost_so_far + cost + 4.0 * (move.shift and recent)
+                total = cost_so_far + cost + weights.rapid * (move.shift and recent)
                 if total < next_costs.get(next_state, inf):
                     next_costs[next_state] = total
                     step_parents[next_state] = state
@@ -109,8 +172,9 @@ def beginner_fingers(line: Line, original: list[int], rests: list[bool],
     return fingers[::-1]
 
 
-def _statistics(line: Line, fingers: list[int], rests: list[bool], side: str) -> list[dict]:
-    hand = Hand(line.target, side=side, size="M")
+def _statistics(line: Line, fingers: list[int], rests: list[bool], side: str,
+                hand_size: str = "M") -> list[dict]:
+    hand = Hand(line.target, side=side, size=validate_hand_size(hand_size))
     events = [{"shift": False, "rapid_shift": False, "shift_during_rest": False, "crossing": None}]
     last_shift = -inf
     for index, (previous, current) in enumerate(zip(line.target, line.target[1:]), start=1):
@@ -126,10 +190,69 @@ def _statistics(line: Line, fingers: list[int], rests: list[bool], side: str) ->
     return events
 
 
+def _movement(hand, geometry, fingers):
+    speeds = [hand.ave_velocity(fingers[i:i + 2], geometry[i:i + 2])
+              for i in range(len(geometry) - 1)]
+    return sum(speeds), max(speeds, default=0)
+
+
+def beginner_fingers(line: Line, original: list[int], rests: list[bool],
+                     side: str = "right", hand_size: str = "M",
+                     strategy: str = "recommended") -> list[int]:
+    return choose_fingers(line, original, rests, side, hand_size, strategy)[0]
+
+
+def choose_fingers(line: Line, original: list[int], rests: list[bool], side: str,
+                   hand_size: str, strategy: str) -> tuple[list[int], str]:
+    """返回指法和本手实际采用的策略，未改善时沿用推荐方案。"""
+    if strategy not in STRATEGIES:
+        raise ValueError("无效的初学者策略")
+    hand = Hand(line.target, side=side, size=validate_hand_size(hand_size))
+    # 只镜像运动计算用的坐标，保留真实音高和 XML 映射。
+    geometry = [replace(n, x=-n.x) for n in line.target] if side == "left" else line.target
+    hand.depth = 2  # 每次仅计算相邻两音的运动代价。
+    preferred = _selected_positions(line, rests, side)
+    baseline = _solve(line, original, rests, hand, geometry, Weights(), preferred)
+    if strategy == "recommended":
+        return baseline, strategy
+
+    def quality(fingers):
+        events = _statistics(line, fingers, rests, side, hand_size)
+        shifts, rapid, crossings, resting = (
+            sum(bool(event[key]) for event in events)
+            for key in ("shift", "rapid_shift", "crossing", "shift_during_rest")
+        )
+        total, peak = _movement(hand, geometry, fingers)
+        return Quality(shifts, rapid, crossings, resting, total, peak)
+
+    base = quality(baseline)
+    if base.shifts == 0 or (strategy == "fewer_crossings" and base.crossings == 0):
+        return baseline, "recommended"
+    best, best_key = baseline, None
+    for weights in STRATEGIES[strategy]:
+        candidate = _solve(line, original, rests, hand, geometry, weights, preferred)
+        shifts, rapid, crossings, resting, total, peak = quality(candidate)
+        # 限制整段与最难单步的运动代价，避免以局部过大跳跃换取计数下降。
+        if (rapid > base.rapid or total > base.total * 1.15 + EPSILON
+                or peak > base.peak * 1.15 + EPSILON):
+            continue
+        if strategy == "fewer_shifts":
+            if shifts >= base.shifts:
+                continue
+            key = shifts, rapid, -resting, crossings, total
+        else:
+            if crossings >= base.crossings or shifts > base.shifts + 1:
+                continue
+            key = crossings, rapid, shifts, -resting, total
+        if best_key is None or key < best_key:
+            best, best_key = candidate, key
+    return best, strategy if best_key is not None else "recommended"
+
+
 def comparison(line: Line, original: list[int], selected: list[int], rests: list[bool],
-               mode: str, side: str = "right") -> list[dict]:
-    original_events = _statistics(line, original, rests, side)
-    selected_events = original_events if mode == "original" else _statistics(line, selected, rests, side)
+               mode: str, side: str = "right", hand_size: str = "M") -> list[dict]:
+    original_events = _statistics(line, original, rests, side, hand_size)
+    selected_events = original_events if mode == "original" else _statistics(line, selected, rests, side, hand_size)
     measures = {number: [] for number in line.measures}
     for index, note in enumerate(line.target):
         rows = measures[note.measure]

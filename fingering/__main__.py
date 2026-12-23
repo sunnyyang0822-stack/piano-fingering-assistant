@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
 
+from .hand_profiles import HAND_SIZES
+
 
 def _atomic_write(destination: Path, write: Callable[[Path], None]) -> None:
     with NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
@@ -44,21 +46,23 @@ def _routes(args):
 
 
 def _generate(args, source, routes):
-    from .beginner import beginner_fingers, comparison, rest_opportunities
+    from .beginner import choose_fingers, comparison, rest_opportunities
     from .crossing import mark_crossing
     from .score import original_fingers, select_line, write_finger
     from .verification import annotation_plan
 
-    reports, manifests, pending = {}, {}, {}
+    reports, manifests, pending, metrics = {}, {}, {}, {}
     for hand, (part, staff, voice) in routes.items():
         try:
             line = select_line(source, part, staff, voice, args.start, args.end,
                                respect_hand_markings=args.respect_hand_markings, hand=hand,
                                require_contiguous=args.hand == "both", explicit_route=args.explicit_route)
-            original = original_fingers(line, args.start, args.end, hand)
+            original = original_fingers(line, args.start, args.end, hand=hand, hand_size=args.hand_size)
             rests = rest_opportunities(line)
-            fingers = beginner_fingers(line, original, rests, hand) if args.mode == "beginner" else original
-            measures = comparison(line, original, fingers, rests, args.mode, hand)
+            fingers, effective = original, None
+            if args.mode == "beginner":
+                fingers, effective = choose_fingers(line, original, rests, hand, args.hand_size, args.strategy)
+            measures = comparison(line, original, fingers, rests, args.mode, hand, args.hand_size)
             rows = [row for measure in measures for row in measure["notes"]]
             crossings = [row[args.mode]["crossing"] if args.mode == "beginner" else None for row in rows]
             plan = annotation_plan(source.tree.getroot(), line.target, fingers, crossings)
@@ -69,6 +73,11 @@ def _generate(args, source, routes):
         if line.original_depth:
             reports[hand]["original_depth"] = line.original_depth
         manifests[hand] = {**route, "annotation_plan": plan}
+        metrics[hand] = {
+            "fingers": fingers, "effective_strategy": effective,
+            **{key: sum(m["counts"][args.mode][key] for m in measures)
+               for key in ("shift", "rapid_shift", "shift_during_rest", "crossing")},
+        }
         pending[hand] = (line.target, fingers, crossings)
 
     for target, fingers, crossings in pending.values():
@@ -76,7 +85,7 @@ def _generate(args, source, routes):
             marker = write_finger(note, finger)
             if args.mode == "beginner":
                 mark_crossing(note.note21.notes[0], marker, crossing)
-    return reports, manifests
+    return reports, manifests, metrics
 
 
 def main() -> int:
@@ -91,6 +100,9 @@ def main() -> int:
         parser.add_argument(f"--{prefix}staff", type=int)
         parser.add_argument(f"--{prefix}voice")
     parser.add_argument("--mode", choices=("original", "beginner"), default="original")
+    parser.add_argument("--hand-size", choices=HAND_SIZES, default="M")
+    parser.add_argument("--strategy", choices=("recommended", "fewer_shifts", "fewer_crossings"),
+                        default="recommended", help="仅初学者模式使用")
     parser.add_argument("--report", type=Path, help="逐小节对照与穿指位置 JSON，仅供本机核对")
     parser.add_argument("--annotation-plan", type=Path, help="逐音指法与位置 JSON，仅供本机核对")
     parser.add_argument("--respect-hand-markings", action="store_true", help="算法上下文按谱中手别标记筛选")
@@ -111,7 +123,7 @@ def main() -> int:
         routes = _routes(args)
         score = load_score(args.input)
         source = deepcopy(score.tree.getroot())
-        reports, manifests = _generate(args, score, routes)
+        reports, manifests, metrics = _generate(args, score, routes)
         shared = {"mode": args.mode, "start": args.start, "end": args.end}
         if args.hand == "both":
             shared["hand"] = args.hand
@@ -141,6 +153,8 @@ def main() -> int:
 
         _atomic_write(args.output, write_verified)
         response = {"ok": True, "output": str(paths[1]), **shared, **routing,
+                    "hand_size": args.hand_size, "metrics": metrics,
+                    "strategy": args.strategy if args.mode == "beginner" else None,
                     "notes": sum(len(route["annotation_plan"]) for route in manifests.values())}
         recovered = {hand: data["original_depth"] for hand, data in reports.items()
                      if "original_depth" in data}
