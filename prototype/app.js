@@ -288,9 +288,11 @@ function render() {
   if (score && step === 1) renderSettings();
   const recognizing = request?.kind === "recognition";
   const generating = request?.kind === "generation" || state.searching;
-  statusText("recognition-status", recognizing ? "正在识谱…" : recognitionError, recognizing);
+  const queueText = request?.waiting ? "正在排队，前一个任务完成后会自动继续。" : "";
+  statusText("recognition-status", recognizing ? queueText || "正在识谱…" : recognitionError, recognizing);
   elements["retry-recognition"].hidden = !recognitionError;
-  statusText("generation-status", generating ? (state.searching ? "正在寻找其他指法…" : "正在生成指法…") : generationError, generating);
+  const activity = state.searching ? "正在寻找其他指法…" : "正在生成指法…";
+  statusText("generation-status", generating ? queueText || activity : generationError, generating);
   elements["retry-generation"].hidden = !generationError;
   elements["score-preview"].hidden = !result;
   if (score && step === 2) {
@@ -347,7 +349,7 @@ function cancelRequest() {
 }
 
 function beginRequest(kind) {
-  const request = { kind, controller: new AbortController() };
+  const request = { kind, controller: new AbortController(), waiting: false };
   state.request = request;
   render();
   announce(kind === "recognition" ? "正在识谱"
@@ -355,35 +357,96 @@ function beginRequest(kind) {
   return request;
 }
 
-// 服务端一次只处理一份乐谱。旧任务已开始时等它释放资源，跳过排队中已取消的选择。
+// 同一服务的 Edge 窗口共用一把锁。旧浏览器保留页内串行队列。
+const busyResponse = Symbol("busy");
 let pendingJob = Promise.resolve();
-function post(path, body, signal) {
-  const queued = pendingJob.then(async () => {
+
+function waitForSlot(ms, signal) {
+  return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const data = await sendRequest(path, body);
-    signal.throwIfAborted();
-    return data;
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    function cancel() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
   });
-  pendingJob = queued.catch(() => {});
-  return queued;
 }
 
-async function sendRequest(path, body) {
+async function post(path, body, request) {
+  const { signal } = request.controller;
+  const file = body instanceof File;
+  // 在入队时固定提交内容，重试期间不再读取页面上的文件、选段或手型。
+  const options = {
+    method: "POST",
+    body: file ? body : JSON.stringify(body),
+    headers: file ? { "X-Piano-Workflow": "4" } : { "Content-Type": "application/json" },
+  };
+  function waiting(value) {
+    if (state.request !== request || request.waiting === value) return;
+    request.waiting = value;
+    render();
+  }
+
+  const timer = setTimeout(() => waiting(true), 180);
+  async function run() {
+    clearTimeout(timer);
+    signal.throwIfAborted();
+    waiting(false);
+    let delay = 500;
+    for (;;) {
+      signal.throwIfAborted();
+      // 已提交的任务让后台正常结束后再交出锁，取消后丢弃响应。
+      // 重试时稍迟切回计算提示，避免连续收到忙碌响应时文字闪动。
+      const working = request.waiting ? setTimeout(() => waiting(false), 450) : undefined;
+      let data;
+      try {
+        data = await sendRequest(path, options);
+      } finally {
+        clearTimeout(working);
+      }
+      signal.throwIfAborted();
+      if (data !== busyResponse) {
+        waiting(false);
+        return data;
+      }
+      waiting(true);
+      await waitForSlot(delay, signal);
+      delay = Math.min(delay * 2, 3000);
+    }
+  }
+
+  try {
+    if (navigator.locks) {
+      return await navigator.locks.request("piano-score-tools", { signal }, run);
+    }
+    const queued = pendingJob.then(run);
+    pendingJob = queued.catch(() => {});
+    return await queued;
+  } finally {
+    clearTimeout(timer);
+    waiting(false);
+  }
+}
+
+async function sendRequest(path, options) {
   if (location.protocol === "file:") {
     throw new WorkflowError("请通过已接入服务的本地网址打开页面。");
   }
-  const json = !(body instanceof File);
-  const response = await fetch(path, {
-    method: "POST",
-    body: json ? JSON.stringify(body) : body,
-    headers: json ? { "Content-Type": "application/json" } : { "X-Piano-Workflow": "4" },
-  });
+  const response = await fetch(path, options);
   if ([404, 405, 501].includes(response.status)) {
     const service = path === "/api/recognize" ? "识谱" : "生成";
     throw new WorkflowError(`${service}服务暂未接入。`);
   }
   if (!response.ok) {
     const failure = await response.json().catch(() => null);
+    // 只有后台明确表示尚未接收任务时才允许重发，其他冲突和核验失败照常报错。
+    if (response.status === 409 && failure?.error === "本机正在处理另一项谱面任务，请稍后重试。") {
+      return busyResponse;
+    }
     if (typeof failure?.error === "string" && failure.error) {
       const technical = /PianoPlayer|Audiveris|MuseScore|MusicXML|版本|声部|方案|原版|初学者|策略/i;
       throw new WorkflowError(technical.test(failure.error)
@@ -414,7 +477,7 @@ async function recognize() {
   state.recognitionError = "";
   const request = beginRequest("recognition");
   try {
-    const score = prepareScore(await post("/api/recognize", state.file, request.controller.signal));
+    const score = prepareScore(await post("/api/recognize", state.file, request));
     if (!finishRequest(request)) return;
     state.score = score;
     state.settings.start = 0;
@@ -496,7 +559,8 @@ function present(item) {
 }
 
 // 每个候选独立生成、核验、取回对应资源。只在确认时向曲谱库提交原始相对地址。
-async function compute(key, signal) {
+async function compute(key, request) {
+  const { signal } = request.controller;
   const routes = activeRoutes();
   const { score, settings } = state;
   const { start, end, hand, handSize } = settings;
@@ -506,7 +570,7 @@ async function compute(key, signal) {
     workflowVersion: 4, musicxml: score.musicxml, start: start + 1, end: end + 1,
     hand, mode: "beginner", handSize, strategy: key,
     routes: Object.fromEntries(Object.entries(routes).map(([side, route]) => [side, route.lane])),
-  }, signal);
+  }, request);
   if (data?.writebackVerified !== true) throw new WorkflowError("指法写回尚未通过核对，请重试生成。");
   const marks = data.measureSignatures;
   if (!/^[a-f0-9]{32}$/.test(data.resultId) || !selectedIds.every(id => typeof marks?.[id] === "string" && marks[id])) {
@@ -557,7 +621,7 @@ async function generate(search = false) {
   for (const key of search ? alternatives : ["recommended"]) {
     if (candidates.some(item => item.key === key)) continue;
     try {
-      const item = await compute(key, request.controller.signal);
+      const item = await compute(key, request);
       if (state.request !== request || candidates.some(other => other.signature === item.signature)) {
         for (const url of [item.previewUrl, ...Object.values(item.downloads)]) URL.revokeObjectURL(url);
         if (state.request !== request) return;

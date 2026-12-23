@@ -161,7 +161,7 @@ footer .actions{width:min(100% - 96px,920px);height:84px;margin:0 auto}
 
 .drop{text-align:center;padding:54px 20px;background:#f6f9ff;border:1px dashed #98b5e4;border-radius:18px;margin-top:25px}
 .drop .btn{margin:21px 0 14px}
-.actions .primary:disabled{background:#edf2f9;color:#74839c;box-shadow:none}
+.actions .primary:disabled,#swap:disabled{background:#edf2f9;color:#627393;box-shadow:none;transition:none}
 @media(max-width:700px){
 body:not(.home) main{padding:19px 20px 28px}
 footer .actions{width:calc(100% - 40px);height:74px}
