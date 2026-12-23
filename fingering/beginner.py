@@ -76,10 +76,51 @@ class Quality(NamedTuple):
     peak: float
 
 
-def _solve(line, original, rests, hand, geometry, weights):
+def _position_preferences(notes, rests, side, *, open_start=False, open_end=False):
+    """按真实休止分句。只在五个相邻白键能唯一确定手位时给出软偏好。"""
+    preferred = [None] * len(notes)
+    start = 0
+    for end in range(1, len(notes) + 1):
+        if end < len(notes) and not rests[end]:
+            continue
+        if (start == 0 and open_start) or (end == len(notes) and open_end):
+            start = end
+            continue
+        phrase = notes[start:end]
+        if 3 <= len(phrase) <= 8 and not any(n.isBlack for n in phrase):
+            # 按白键序号计算，跨越半音和八度时仍是一键一指。
+            keys = [7 * (n.pitch // 12) + (0, 2, 4, 5, 7, 9, 11).index(n.pitch % 12)
+                    for n in phrase]
+            low, high = min(keys), max(keys)
+            if high - low == 4:
+                fingers = [1 + (k - low if side == "right" else high - k) for k in keys]
+                if all(not n.is_anchor or n.fingering == f for n, f in zip(phrase, fingers)):
+                    preferred[start:end] = fingers
+        start = end
+    return preferred
+
+
+def _selected_positions(line, rests, side):
+    # 选段可能截在连续乐句中。相邻起音若未被休止隔开，边界句保留原搜索。
+    def connected(i):
+        pair = line.sequence[i - 1:i + 1]
+        return not rest_opportunities(replace(line, target=pair))[1]
+
+    start = next(i for i, n in enumerate(line.sequence) if n is line.target[0])
+    end = start + len(line.target)
+    return _position_preferences(line.target, rests, side,
+                                 open_start=start > 0 and connected(start),
+                                 open_end=end < len(line.sequence) and connected(end))
+
+
+def _solve(line, original, rests, hand, geometry, weights, preferred):
+    def preference_cost(index, finger):
+        return 1.0 if preferred[index] is not None and preferred[index] != finger else 0.0
+
     side = hand.LR
     first_choices = (line.target[0].fingering,) if line.target[0].is_anchor else hand.fingers
-    costs = {(finger, None): 0.12 * (finger != original[0]) for finger in first_choices}
+    costs = {(finger, None): 0.12 * (finger != original[0]) + preference_cost(0, finger)
+             for finger in first_choices}
     parents = []
 
     for index, (previous, current) in enumerate(zip(line.target, line.target[1:]), start=1):
@@ -97,6 +138,7 @@ def _solve(line, original, rests, hand, geometry, weights):
                 cost += (weights.rest if move.rest else weights.shift) * move.shift
                 cost += weights.crossing * (move.crossing is not None)
                 cost += 0.12 * (second != original[index])
+                cost += preference_cost(index, second)
                 edges[first, second] = (move, cost)
 
         next_costs = {}
@@ -169,7 +211,8 @@ def choose_fingers(line: Line, original: list[int], rests: list[bool], side: str
     # 只镜像运动计算用的坐标，保留真实音高和 XML 映射。
     geometry = [replace(n, x=-n.x) for n in line.target] if side == "left" else line.target
     hand.depth = 2  # 每次仅计算相邻两音的运动代价。
-    baseline = _solve(line, original, rests, hand, geometry, Weights())
+    preferred = _selected_positions(line, rests, side)
+    baseline = _solve(line, original, rests, hand, geometry, Weights(), preferred)
     if strategy == "recommended":
         return baseline, strategy
 
@@ -187,7 +230,7 @@ def choose_fingers(line: Line, original: list[int], rests: list[bool], side: str
         return baseline, "recommended"
     best, best_key = baseline, None
     for weights in STRATEGIES[strategy]:
-        candidate = _solve(line, original, rests, hand, geometry, weights)
+        candidate = _solve(line, original, rests, hand, geometry, weights, preferred)
         shifts, rapid, crossings, resting, total, peak = quality(candidate)
         # 限制整段与最难单步的运动代价，避免以局部过大跳跃换取计数下降。
         if (rapid > base.rapid or total > base.total * 1.15 + EPSILON
