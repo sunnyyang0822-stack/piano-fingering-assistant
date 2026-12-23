@@ -10,7 +10,9 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -19,6 +21,7 @@ from uuid import uuid4
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
+import score_library
 from omr.recognize import recognize as recognize_score
 from fingering.hand_profiles import validate_hand_size
 from fingering.hand_routing import note_hands
@@ -393,7 +396,7 @@ def four_step_recognition(data):
             "staffCount": sum(part["staffCount"] for part in parts), "routeChoices": choices}
 
 
-def four_step_result(server, source, output, prepared, work):
+def four_step_result(server, source, output, prepared, work, payload=None):
     start, end, _, routes = prepared
     score = score_tree(source)
     before = note_positions(score)
@@ -413,8 +416,10 @@ def four_step_result(server, source, output, prepared, work):
     signatures = {key: sha256(json.dumps(values).encode()).hexdigest()
                   for key, values in by_measure.items()}
     result_id = uuid4().hex
-    base = f"/api/results/{result_id}/"
+    payload = payload or {}
     musicxml = work / "fingering.musicxml"
+    if musicxml.read_bytes() != output:
+        raise WorkflowError("排版源文件与已核验结果不一致。")
     try:
         count = sum(staff_count(part) for part in score.findall("part"))
         layout = engrave(musicxml, work, measure_labels(score), ids, count)
@@ -431,31 +436,55 @@ def four_step_result(server, source, output, prepared, work):
     for index, system in enumerate(layout["systems"], 1):
         name = f"system-{index}.svg"
         assets[name] = (system["svgPath"].read_bytes(), "image/svg+xml", False)
-        systems.append({key: system[key] for key in ("measureIds", "annotatedMeasureIds", "staffCount")} |
-                       {"svgUrl": base + name})
-    if not any(system["annotatedMeasureIds"] for system in systems):
+        systems.append({key: system[key] for key in ("measureIds", "annotatedMeasureIds", "staffCount")})
+    if not any(system["annotatedMeasureIds"] for system in systems) or any(not a[0] for a in assets.values()):
         raise WorkflowError("没有生成可预览的指法谱行。")
-    server.publish(result_id, assets)
-    return {"measureSignatures": signatures, "resultId": result_id, "writebackVerified": True, "systems": systems,
+    metadata = {"start": start, "end": end, "measures": measure_labels(score)[start - 1:end],
+                "hand": "both" if len(routes) == 2 else routes[0].hand,
+                "mode": prepared[2], "handSize": payload.get("handSize", "M"),
+                "strategy": payload.get("strategy", "recommended")}
+    server.publish(result_id, assets, metadata, layout_links("library", result_id, systems))
+    return {"measureSignatures": signatures, "resultId": result_id, "writebackVerified": True,
+            **layout_links("results", result_id, systems)}
+
+
+def layout_links(collection, key, systems):
+    base = f"/api/{collection}/{key}/"
+    return {"systems": [system | {"svgUrl": base + f"system-{i}.svg"}
+                        for i, system in enumerate(systems, 1)],
             "downloads": {"pdfUrl": base + "piano-fingering.pdf",
                           "musicXmlUrl": base + "piano-fingering.musicxml"}}
 
 
+def display_name(value):
+    if not isinstance(value, str):
+        raise ValueError
+    name = value.strip()
+    if not 1 <= len(name) <= 80 or not name.isprintable():
+        raise ValueError
+    return name
+
+
 class PianoServer(ThreadingHTTPServer):
-    def __init__(self, address):
+    def __init__(self, address, library_path=None):
+        self.library = score_library.ScoreLibrary(library_path)
         super().__init__(address, Handler)
         self.results = OrderedDict()
         self.result_lock = Lock()
 
-    def publish(self, result_id, assets):
+    def publish(self, result_id, assets, metadata, layout):
         with self.result_lock:
-            self.results[result_id] = assets
+            self.results[result_id] = (metadata, layout, assets)
             if len(self.results) > RESULT_CACHE_SIZE:
                 self.results.popitem(last=False)
 
     def asset(self, result_id, name):
+        candidate = self.candidate(result_id)
+        return candidate[2].get(name) if candidate else None
+
+    def candidate(self, key):
         with self.result_lock:
-            return self.results.get(result_id, {}).get(name)
+            return self.results.get(key)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -477,6 +506,60 @@ class Handler(BaseHTTPRequestHandler):
     def host(self):
         return f"127.0.0.1:{self.server.server_port}"
 
+    def library_request(self, path, *, write=False):
+        library = self.server.library
+        try:
+            if write:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError
+                response = self.library_write(library, path, body)
+            elif path == "/api/library":
+                response = {"items": library.items()}
+            else:
+                match = re.fullmatch(r"/api/library/([0-9a-f]{32})(?:/([a-z0-9.-]+))?", path)
+                if not match:
+                    raise score_library.Missing
+                key, filename = match.groups()
+                if filename:
+                    data, mime, attachment = library.asset(key, filename)
+                    self.respond(data, mime, attachment=filename if attachment else None)
+                    return
+                response = library.get(key)
+        except (ValueError, RecursionError):
+            self.send_json({"code": "invalid_request", "error": "请检查曲谱名称或确认方案与下载文件是否一致。"}, 400)
+        except score_library.Missing:
+            self.send_json({"code": "not_found", "error": "曲谱或资源不存在，请刷新列表。"}, 404)
+        except score_library.Expired:
+            self.send_json({"code": "result_expired", "error": "方案已失效，请重新生成并确认。"}, 410)
+        except (sqlite3.Error, OSError):
+            self.send_json({"code": "library_unavailable", "error": "无法读写本机曲谱库，请检查磁盘空间和权限后重试。"}, 503)
+        else:
+            self.send_json(response)
+
+    def library_write(self, library, path, body):
+        if path == "/api/library/confirm":
+            key = body.get("resultId")
+            if (not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key)
+                    or body.keys() - {"resultId", "downloads", "name"}
+                    or body.get("downloads") != layout_links("results", key, [])["downloads"]):
+                raise ValueError
+            name = display_name(body.get("name", "未命名练习谱"))
+            return library.confirm(key, name, self.server.candidate(key))
+        match = re.fullmatch(r"/api/library/([0-9a-f]{32})/(rename|delete)", path)
+        if not match:
+            raise score_library.Missing
+        key, action = match.groups()
+        if action == "rename" and set(body) == {"name"}:
+            return library.rename(key, display_name(body["name"]))
+        if action == "delete" and not body:
+            library.delete(key)
+            return {"deleted": True}
+        raise ValueError
+
     def do_GET(self):
         if self.headers.get("Host") != self.host:
             self.send_error(403)
@@ -485,9 +568,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             available = tools()
             self.send_json({"app": "piano-fingering-assistant", "workflowVersion": WORKFLOW_VERSION,
-                            "autoHandRouting": True, "strategySupport": True,
+                            "libraryVersion": 1, "autoHandRouting": True, "strategySupport": True,
                             **{key: bool(value) for key, value in available.items()},
                             "fingeringModes": ENGINE_HANDS if available["generate"] else {}})
+        elif path == "/api/library" or path.startswith("/api/library/"):
+            self.library_request(path)
         elif path.startswith("/api/results/"):
             parts = path.split("/")
             asset = self.server.asset(parts[3], parts[4]) if len(parts) == 5 else None
@@ -505,6 +590,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.headers.get("Host") != self.host or self.headers.get("Origin") != f"http://{self.host}":
             self.send_error(403)
+            return
+        if self.path.startswith("/api/library/"):
+            self.library_request(self.path, write=True)
             return
         if self.path not in {"/api/recognize", "/api/generate", "/api/preview", "/api/pdf"}:
             self.send_error(404)
@@ -537,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
                     start, end, mode, routes = prepared
                     data = generate(available["generate"], source, payload, work, prepared)
                     if payload.get("workflowVersion") == WORKFLOW_VERSION:
-                        response = four_step_result(self.server, source, data, prepared, work)
+                        response = four_step_result(self.server, source, data, prepared, work, payload)
                     else:
                         hints = crossing_hints(score_tree(data), routes, start, end) if mode == "beginner" else []
                         response = {"musicxml": encode(data), "verified": True, "crossingHints": hints}
