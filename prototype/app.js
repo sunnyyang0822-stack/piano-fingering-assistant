@@ -1,6 +1,50 @@
 const elements = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map(element => [element.id, element])
 );
+// 插画只绘制一次，使用固定星图，页面切换时保持位置。
+function drawNight() {
+  let seed = 311;
+  function random() {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  }
+  function shape(group, tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+    elements[group].append(el);
+  }
+  for (let i = 0; i < 170; i++) {
+    shape("stars", "circle", { cx: random()*560, cy: random()*458, r: .35 + random()*1.2, opacity: .25 + random()*.75 });
+  }
+  for (let i = 0; i < 195; i++) {
+    const y = random()*145;
+    const light = i % 2;
+    shape("ripples", "rect", { x: light ? 320 + (random()-.5)*(38+y*1.6) : random()*560,
+      y: y+543, width: random()*38+2, height: random()*2+.45, rx: 1,
+      fill: light ? "#ffdfaa" : "#c5dbff", opacity: random()*(light ? .87 : .5) });
+  }
+  // 曲线上的每个琴键共用相邻键的边界，按每组二、三个黑键排列。
+  function point(x, depth) {
+    const y = 650 + 54*Math.cos((x-230)/124);
+    return [(x + (x-280)*depth*.36).toFixed(2), (y + depth*(174 - x*.08)).toFixed(2)].join(",");
+  }
+  function key(x, width, top, bottom, fill, stroke) {
+    const points = [point(x, top), point(x+width, top), point(x+width, bottom), point(x, bottom)];
+    shape("keys", "polygon", { points: points.join(" "), fill, stroke, "stroke-linejoin": "round" });
+  }
+  for (let i = -1; i < 20; i++) {
+    key(i*29,29,-.035,0,"#142451","#142451");
+    key(i*29,29,1,1.09,"#6273a7","#16234a");
+    key(i*29,29,0,1,"url(#ivory)","#283c71");
+  }
+  for (let i = 0; i < 21; i++) {
+    if ([0,3].includes(i%7)) continue;
+    key(i*29-8,18,0,.65,"#0c1534","#0c1534");
+    key(i*29-9,16,0,.60,"url(#ebony)","#101e44");
+  }
+}
+drawNight();
+
 const panels = [...document.querySelectorAll(".step")];
 const progress = [...document.querySelectorAll(".progress li")];
 const labels = {
@@ -162,6 +206,7 @@ function renderOperation(id, requestKind, message, error) {
   status.textContent = message;
   status.dataset.error = String(Boolean(error));
   status.toggleAttribute("data-spinner", busy && state.request.showSpinner);
+  status.classList.toggle("complete", Boolean(message && !busy && !error));
 }
 
 function render() {
@@ -175,6 +220,8 @@ function render() {
   const showEditor = step === 2 && editing;
   const settingsHost = showEditor ? elements["regeneration-settings"] : elements["recognition-settings"];
 
+  document.body.dataset.step = step + 1;
+  document.body.classList.toggle("has-file", Boolean(file));
   panels.forEach((panel, index) => { panel.hidden = index !== step; });
   progress.forEach((item, index) => {
     if (index === step) item.setAttribute("aria-current", "step");
@@ -182,7 +229,7 @@ function render() {
     item.toggleAttribute("data-complete", index < step);
   });
   elements["step-count"].textContent = `第 ${step + 1} 步 / 共 ${panels.length} 步`;
-  elements["file-label"].textContent = file ? "更换文件" : "选择文件";
+  elements["file-label"].textContent = file ? "乐谱已选择" : "点击选择图片";
 
   elements["recognition-settings"].hidden = !showRecognitionSettings;
   elements.regeneration.hidden = !showEditor;
@@ -207,15 +254,15 @@ function render() {
   elements.verification.hidden = result?.verified !== true;
   elements["cancel-edit"].hidden = !editing;
 
-  elements.previous.hidden = step === 0;
+  elements.previous.hidden = step === 0 || editing;
   elements["edit-result"].hidden = step !== 2 || (!ready && !generationError) || editing;
 
   elements.next.hidden = step === 3 || (step === 2 && Boolean(generationError) && !editing);
   if (step === 0) {
-    elements.next.textContent = "下一步：识谱";
+    elements.next.textContent = "开始识谱";
     elements.next.disabled = !file;
   } else if (step === 1) {
-    elements.next.textContent = ready ? "下一步：看预览" : "生成指法";
+    elements.next.textContent = ready ? "查看预览" : "生成指法";
     elements.next.disabled = !canGenerate() || recognizing;
   } else if (step === 2) {
     elements.next.textContent = editing ? "重新生成" : currentPlan() === "original" ? "确认原版，去下载" : "确认此方案，去下载";
@@ -238,7 +285,8 @@ function showStep(step, animate = false) {
   state.step = step;
   panels[step].classList.toggle("entering", animate);
   render();
-  panels[step].querySelector("h1").focus();
+  panels[step].querySelector("h1").focus({ preventScroll: true });
+  window.scrollTo(0, 0);
 }
 
 function invalidateResult() {
@@ -492,6 +540,7 @@ async function generate() {
   if (!canGenerate()) return;
   cancelRequest();
   const routes = activeRoutes();
+  if (state.editSettings) window.scrollTo(0, 0);
   const { score, settings } = state;
   const { start, end, hand, handSize } = settings;
   const key = currentPlan();
@@ -569,11 +618,26 @@ elements.compare.addEventListener("click", () => {
   void generate();
 });
 
+const dropZone = document.querySelector(".file-button");
 elements["sheet-file"].addEventListener("change", ({ currentTarget: input }) => {
   const file = input.files[0];
-  if (!file) return;
   input.value = "";
-  const valid = ["image/png", "image/jpeg"].includes(file.type) || (!file.type && /\.(png|jpe?g)$/i.test(file.name));
+  if (file) selectFile(file);
+});
+dropZone.addEventListener("dragover", event => {
+  event.preventDefault();
+  dropZone.classList.add("dragging");
+});
+dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragging"));
+dropZone.addEventListener("drop", event => {
+  event.preventDefault();
+  dropZone.classList.remove("dragging");
+  const files = event.dataTransfer.files;
+  selectFile(files.length === 1 ? files[0] : null);
+});
+
+function selectFile(file) {
+  const valid = file && (["image/png", "image/jpeg"].includes(file.type) || (!file.type && /\.(png|jpe?g)$/i.test(file.name)));
   elements["file-status"].dataset.error = String(!valid);
   if (valid) {
     cancelRequest();
@@ -585,12 +649,12 @@ elements["sheet-file"].addEventListener("change", ({ currentTarget: input }) => 
     state.recognitionError = "";
     state.generationError = "";
   }
-  const status = valid ? "文件已选择" : state.file
+  const status = !file ? "请一次只拖入一张图片。" : valid ? "点击或拖入新图片即可更换" : state.file
     ? "请选择 PNG 或 JPG。上次选择仍有效。" : "请选择 PNG 或 JPG 格式的图片。";
   elements["file-status"].textContent = status;
-  announce(status);
+  announce(valid ? "乐谱已选择，可以开始识谱。" : status);
   render();
-});
+}
 
 elements.settings.addEventListener("submit", event => event.preventDefault());
 elements.settings.addEventListener("change", ({ target }) => {
@@ -610,7 +674,7 @@ elements.settings.addEventListener("change", ({ target }) => {
     settings.right = "";
   }
   if (sameSettings(settings)) return;
-  const previousResult = state.result;
+  const previousResult = !state.editSettings && state.result;
   state.settings = settings;
   cancelRequest();
   if (!state.editSettings) {
