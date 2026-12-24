@@ -216,3 +216,14 @@ button:enabled:active,.btn[href]:active,.segment label:active span{transform:tra
 }
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}
 button,.btn,.segment span{transform:none!important}}
+
+/* 文件写入与曲谱库状态独立展示。 */
+#download-heading.complete { color: #08745e; }
+#downloaded:not(:empty), #download-message:not(:empty) { margin-top: 10px; }
+#downloaded { color: #08745e; font-weight: 500; }
+#download-message { color: var(--muted); }
+#download-message[data-error=true] { color: #aa2d43; }
+#browser-download { margin-top: 18px; }
+.downloads button:disabled { opacity: .65; cursor: wait; }
+.flow li.complete, .flow .complete b { color: #08745e; }
+.flow .complete b { background: #d8f5ef; }

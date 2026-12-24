@@ -11,6 +11,8 @@ async function test(browser) {
   assert.equal(url.hostname, "127.0.0.1");
   assert.equal(url.protocol, "http:");
   const page = await browser.newPage({ viewport: { width: 1200, height: 680 } });
+  // 兼容路径只能报告浏览器发起下载，原生写入和取消另见 test-download.cjs。
+  await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
   const calls = [];
   const saves = [];
   const errors = [];
@@ -76,6 +78,8 @@ async function test(browser) {
     assert(expected.ok());
     assert((await fs.readFile(await download.path())).equals(await expected.body()));
   }
+  assert.match(await page.innerText("#download-message"), /已发起下载/);
+  assert.equal(await page.innerText("#download-heading"), "练习谱已就绪");
   await click("retry-save");
   await page.waitForSelector("#retry-save");
   assert.equal(saves.length, 2);
