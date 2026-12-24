@@ -236,14 +236,138 @@ function pulse(node) {
     { duration: 165, easing: "ease-out" });
 }
 
-function setDownloads(prefix, files, name = "钢琴练习谱") {
+function setLibraryDownloads(files, name = "钢琴练习谱") {
   for (const [ext, key] of [["pdf", "pdf"], ["musicxml", "musicXml"]]) {
-    const link = elements[prefix + "-" + ext];
+    const link = elements["saved-" + ext];
     if (files) {
       link.href = files[key];
       link.download = name.replace(/[\\/:*?"<>|]/g, "_") + "." + ext;
     } else link.removeAttribute("href");
   }
+}
+
+// 第四步只从当前已确认的候选取文件。历史库下载走独立链接。
+const formats = { pdf: "PDF", musicxml: "MusicXML" };
+let writing = false;
+
+function renderDownload(item) {
+  const done = item?.completed.size > 0;
+  const heading = elements["download-heading"];
+  heading.textContent = done ? "✓ 下载完成" : "练习谱已就绪";
+  heading.classList.toggle("complete", done);
+  elements.downloaded.textContent = done ? [...item.completed].map(key => formats[key]).join(" 和 ") + " 已保存到本机" : "";
+  const message = elements["download-message"];
+  message.textContent = item?.message || "";
+  message.dataset.error = String(Boolean(item?.failed));
+  elements["browser-download"].hidden = !item?.failed || writing;
+  if (item?.failed) elements["browser-download"].textContent = "改用浏览器下载 " + formats[item.failed];
+  for (const key of Object.keys(formats)) {
+    const button = elements["download-" + key];
+    button.disabled = !item || writing;
+    button.lastChild.textContent = (item?.completed.has(key) ? "再次下载 " : "下载 ") + formats[key];
+  }
+  elements["retry-save"].disabled = writing;
+  elements.previous.disabled = writing;
+  for (const button of document.querySelectorAll("[data-page]")) button.disabled = writing;
+  const last = progress.at(-1);
+  last.classList.toggle("complete", done);
+  if (done) {
+    last.removeAttribute("aria-current");
+    last.querySelector("b").textContent = "✓";
+    last.setAttribute("aria-label", "第四步，下载完成");
+  } else last.removeAttribute("aria-label");
+}
+
+// 浏览器接手下载后可能仍需读取 Blob。单独给它一个短期地址，清空任务时不会失效。
+// 定时器仅释放资源，普通下载链接没有写入完成通知。
+function browserDownload(blob, name) {
+  const link = document.createElement("a");
+  link.download = name;
+  link.href = URL.createObjectURL(blob);
+  try {
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+}
+
+async function downloadFile(key, fallback = false) {
+  const item = state.result;
+  if (writing || state.page !== "work" || state.step !== 3 || !item?.verified ||
+      item.id !== state.confirmedId || !item.files[key]) return;
+  const blob = item.files[key];
+  const name = "钢琴练习谱_" + item.summary.replace(/[\\/:*?"<>|]/g, "_") + "." + key;
+  const format = formats[key];
+  let stream;
+  let picking = false;
+  writing = true;
+  item.failed = null;
+  item.message = "正在保存 " + format + "…";
+  render();
+  try {
+    if (fallback || typeof window.showSaveFilePicker !== "function") {
+      browserDownload(blob, name);
+      item.issued.add(key);
+      item.message = [...item.issued].map(ext => formats[ext]).join("、") +
+        " 已发起下载，请在浏览器下载列表中查看。";
+      return;
+    }
+    // 必须直接在用户点击时打开，不预先申请目录或长期写入权限。
+    picking = true;
+    const handle = await window.showSaveFilePicker({
+      suggestedName: name,
+      types: [{ description: format, accept: { [blob.type.split(";")[0]]: ["." + key] } }],
+    });
+    picking = false;
+    stream = await handle.createWritable();
+    await stream.write(blob);
+    await stream.close();
+    item.completed.add(key);
+    item.issued.delete(key);
+    item.message = "";
+    pulse(elements["download-heading"]);
+  } catch (error) {
+    if (stream) await stream.abort().catch(() => {});
+    if (picking && error.name === "AbortError") {
+      item.message = "已取消本次 " + format + " 下载，可重新选择保存位置。";
+    } else {
+      item.failed = key;
+      item.message = format + " 保存失败，请重新下载或改用浏览器下载。";
+    }
+  } finally {
+    writing = false;
+    render();
+  }
+}
+
+for (const key of Object.keys(formats)) {
+  elements["download-" + key].onclick = () => downloadFile(key);
+}
+elements["browser-download"].onclick = () => downloadFile(state.result?.failed, true);
+
+function clearSession() {
+  resetCandidates();
+  state.score = state.file = null;
+  state.settings = freshSettings();
+  state.recognitionError = "";
+  elements.settings.reset();
+  elements["sheet-file"].value = "";
+  elements["file-status"].textContent = "支持 PNG、JPG 格式的单页乐谱";
+  elements["file-status"].dataset.error = "false";
+  for (const input of Object.values(inputs)) {
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("title");
+  }
+  for (const key of ["right", "left"]) {
+    const select = elements["route-" + key];
+    select.replaceChildren();
+    delete select.dataset.signature;
+  }
+  for (const id of ["announcement", "download-summary", "save-status", "range-status", "range-hint",
+    "route-status", "preview-summary", "score-caption", "plan-hint", "plan-count"]) {
+    elements[id].textContent = "";
+  }
+  elements["retry-save"].hidden = true;
 }
 
 function renderFooter() {
@@ -257,13 +381,13 @@ function renderFooter() {
   let disabled = false;
   if (page === "work") {
     back = ["返回首页", "上一步", "调整设置", "返回预览"][step];
-    next = ["开始识谱", result ? "查看预览" : "生成指法", "确认指法", "我的曲谱"][step];
+    next = ["开始识谱", result ? "查看预览" : "生成指法", "确认指法", "回到首页"][step];
     disabled = Boolean(request || state.searching || !file ||
       (step === 1 && (!canGenerate() || elements.settings.querySelector("[aria-invalid=true]"))) || (step === 2 && !result?.verified));
   }
   elements.previous.querySelector("span").textContent = back;
   elements.next.querySelector("span").textContent = next;
-  elements.next.disabled = disabled;
+  elements.next.disabled = writing || disabled;
 }
 
 function render() {
@@ -308,7 +432,7 @@ function render() {
       ? "没有找到其他不同的指法。" : result?.notice || "";
   }
   const confirmed = step === 3 && result?.verified && result.id === state.confirmedId;
-  setDownloads("download", confirmed && result.downloads, confirmed ? "钢琴练习谱_" + result.summary : undefined);
+  renderDownload(confirmed ? result : null);
   if (confirmed) renderSave(result);
   renderFooter();
 }
@@ -321,7 +445,13 @@ function statusText(id, message, loading = false) {
   node.dataset.error = String(!loading);
 }
 
-function navigate(page, step = state.step) {
+function navigate(page, step = state.step, finish = false) {
+  if (writing) return;
+  // 切到「我的」可以暂离。只有当前结果有下载记录或明确结束时，回首页才清场。
+  if (page === "home" && (finish || state.result?.completed.size || state.result?.issued.size)) {
+    clearSession();
+    step = 0;
+  }
   if (state.page === "detail" && page !== "detail") clearDetail();
   state.page = page;
   state.step = step;
@@ -540,9 +670,8 @@ function resetCandidates() {
   state.generationError = "";
   state.result = state.confirmedId = null;
   elements["score-scroll"].replaceChildren();
-  setDownloads("download", null);
   for (const item of candidates.splice(0)) {
-    for (const url of [item.previewUrl, ...Object.values(item.downloads)]) URL.revokeObjectURL(url);
+    URL.revokeObjectURL(item.previewUrl);
   }
 }
 
@@ -604,7 +733,8 @@ async function compute(key, request) {
   return {
     id: data.resultId, key, image, previewUrl, verified: true, marks, row: system.measureIds,
     signature: JSON.stringify(selectedIds.map(id => marks[id])),
-    downloads: { pdf: URL.createObjectURL(pdf), musicXml: URL.createObjectURL(xml) },
+    files: { pdf, musicxml: xml },
+    completed: new Set(), issued: new Set(),
     confirmation: { resultId: data.resultId, downloads: data.downloads },
     summary: describe(measures, hand, handSize),
     caption: "仅预览一行 · " + rangeFor(system.measureIds),
@@ -623,7 +753,7 @@ async function generate(search = false) {
     try {
       const item = await compute(key, request);
       if (state.request !== request || candidates.some(other => other.signature === item.signature)) {
-        for (const url of [item.previewUrl, ...Object.values(item.downloads)]) URL.revokeObjectURL(url);
+        URL.revokeObjectURL(item.previewUrl);
         if (state.request !== request) return;
         continue;
       }
@@ -723,7 +853,7 @@ elements.next.onclick = event => {
       if (!state.result.save) void save(state.result);
       break;
     case 3:
-      navigate("mine");
+      navigate("home", 0, true);
       break;
   }
 };
@@ -770,7 +900,7 @@ async function save(item) {
     const data = await library("/confirm", item.confirmation);
     if (data.id !== item.id) throw new Error();
     item.save = "saved";
-    if (state.page === "mine") void listScores();
+    if (state.page === "mine" && candidates.includes(item)) void listScores();
   } catch (error) {
     item.save = error.message === "result_expired" ? "expired" : "failed";
   } finally {
@@ -830,7 +960,7 @@ function clearDetail() {
   detail = null;
   elements.saved.hidden = elements.manage.hidden = true;
   elements["saved-scroll"].replaceChildren();
-  setDownloads("saved", null);
+  setLibraryDownloads(null);
 }
 
 async function openScore(item) {
@@ -856,7 +986,7 @@ async function openScore(item) {
     elements["score-name"].textContent = data.name;
     elements.manage.hidden = false;
     elements.saved.hidden = false;
-    setDownloads("saved", current.files, data.name);
+    setLibraryDownloads(current.files, data.name);
     const { image, previewUrl } = await loadPreview(system.svgUrl, AbortSignal.timeout(15000));
     if (current !== detail) return URL.revokeObjectURL(previewUrl);
     current.previewUrl = previewUrl;
@@ -902,15 +1032,11 @@ elements["prompt-form"].onsubmit = async event => {
   const action = elements.dialog.dataset.action;
   if (action === "new" || action === "regenerate") {
     elements.dialog.close();
-    resetCandidates();
     if (action === "new") {
-      state.score = state.file = null;
-      state.settings = freshSettings();
-      state.recognitionError = "";
-      elements["file-status"].textContent = "支持 PNG、JPG 格式的单页乐谱";
-      elements["file-status"].dataset.error = "false";
+      clearSession();
       navigate("work", 0);
     } else {
+      resetCandidates();
       navigate("work", 2);
       void generate();
     }
@@ -927,7 +1053,7 @@ elements["prompt-form"].onsubmit = async event => {
     elements.dialog.close();
     if (action === "rename") {
       elements["score-name"].textContent = detail.name = data.name;
-      setDownloads("saved", detail.files, data.name);
+      setLibraryDownloads(detail.files, data.name);
     } else {
       const item = candidates.find(candidate => candidate.id === detail.id);
       if (item) item.save = "expired";
