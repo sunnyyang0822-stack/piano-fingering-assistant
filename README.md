@@ -1,6 +1,17 @@
 # 面向钢琴初学者的拍谱与自动指法标注工具
 
-在本机上传单页 PNG/JPG 乐谱。在四步界面中识谱、选择连续 4–8 小节、预览一行带指法的谱面，再下载本次确认的 MusicXML 和 PDF。支持仅右手、仅左手和双手，以及原版和初学者版。两种文件均保留完整乐谱。
+上传一张清晰、正向的单页钢琴谱截图，选择连续 4–8 小节，为右手、左手或双手生成初学者指法。每只手在选段内限一条单声部旋律。可下载整页 PDF 和可编辑的 MusicXML，只有所选范围和手别会新增指法。
+
+**快速演示**　下载[项目自编截图](omr/fixtures/score.png)，选择第 2–5 小节、仅右手、标准手型。完整操作和预期结果见[演示与验收清单](docs/acceptance/handover.md)。
+
+## 从首页到下载
+
+1. 点击「开始标注」，上传 PNG 或 JPG，点击「开始识谱」。页面只提示识谱状态，不展示上传图片或逐音明细。
+2. 识谱完成后选起止小节、手别和手型，点击「生成指法」。明确的 `L.H.` 和 `R.H.` 优先。普通上下高低音双谱表默认右上左下，单谱表唯一旋律自动匹配所选单手。只有存在歧义时才需要选择旋律。双手须各有一条不同的旋律。
+3. 预览第一行含新增指法的谱面。有其他可用方案时，可用「换一套指法」比较，再点「确认指法」。页面统一使用初学者规则，原版保留作实验对照。
+4. 确认后应用会尝试保存到这台电脑的「我的曲谱」。下载 PDF 或 MusicXML 后仍可下载另一种格式。点击右下角「回到首页」，完成的任务会结束，首页恢复「开始标注」。未完成的任务可在当前会话继续。
+
+「指法标注已核对」表示程序已把算法计划与 MusicXML 中各音符的实际指法逐一比对。识谱是否忠实于截图仍需独立参照，指法是否顺手需实际试弹。
 
 ## Windows 启动
 
@@ -11,7 +22,7 @@ py -3.12 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-执行 `powershell.exe -NoProfile -File .\launch.ps1`，会打开 Edge 应用窗口，默认连接 `http://127.0.0.1:8765/`。若该端口仍运行缺少自动手别分配的四步版服务，启动器会保留旧服务并改用 8766。桌面快捷方式可使用同一启动命令和项目工作目录。加上 `-NoBrowser` 可只启动服务并输出网址。在机器上的安装路径与默认路径不同时，把以下内容保存在工作树根目录的 `launch.local.psd1`，填写实际路径。
+在仓库根目录执行 `powershell.exe -NoProfile -File .\launch.ps1` 打开 Edge 应用窗口。启动器在本机 8765–8775 端口范围内寻找兼容服务或可用端口。加上 `-NoBrowser` 可只启动服务并输出网址。安装路径不同于默认值时，把以下内容保存在本机仓库根目录的 `launch.local.psd1`，填写实际路径。
 
 ```powershell
 @{
@@ -24,14 +35,15 @@ py -3.12 -m venv .venv
 
 如指定 `PYTHON_EXE`，请选择已安装项目依赖的环境。手别识别所需的英语模型 `eng.traineddata` 放入 `TESSDATA_PREFIX`。安装及复验方法见[手别与漏行说明](omr/issue9.md)。如果本机 Java 可用内存不足，可在本机配置内设置 `_JAVA_OPTIONS = '-Xms32m -Xmx320m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1'`。修改配置后，关闭原有服务进程并重新启动。日志位于 `%LOCALAPPDATA%\PianoFingeringAssistant`。本机图像识别和转换使用临时目录，请求结束后清理。为支持步骤返回，同一服务内最近生成的结果保留在内存中。
 
-## 调用约定
+已保存的曲谱独立存放在 `%LOCALAPPDATA%\PianoFingeringAssistant\library.sqlite3`，可重启后从「我的」下载。请勿提交个人谱面、数据库、日志或本机配置。若模型目录包含中文且识谱初始化报错，可先试用全英文目录，见 [#20](https://github.com/sunnyyang0822-stack/piano-fingering-assistant/issues/20)。
 
-- **A · 识谱**：使用 [`omr/recognize.py`](omr/README.md) 识别单页 PNG/JPG。页面显示导出 XML 的实际小节编号，选段以 part 内从 1 开始的文档顺序表示。
-- **B · 指法**：选段位置映射为实际小节号。用 [`python -m fingering`](baseline/issue10/README.md) 传入源 MusicXML、各手的 part、staff、voice、起止小节和版本。双手共用小节范围。两手均逐音核验成功后，页面提供一份含两手指法的 MusicXML 和相应 PDF。
-- 手别以选段中生效的 `L.H.`、`R.H.` 等明确标记为准。普通双谱表上方为高音谱号、下方为低音谱号时，默认右手弹上方、左手弹下方。单谱表只有一条旋律时，自动匹配所选单手。仅在仍有多条可用旋律时显示选择器。双手须各有一条不同的旋律。
-- 页面「核对成功」表示后台逐音核对了算法指法和 MusicXML 写回。截图识别完成时显示「识谱完成」。截图和识谱是否一致须有独立参考才能验证。
-- **预览与下载**：Verovio 对已核验的完整 MusicXML 排版。预览显示第一条包含本次新增指法的完整谱行，双谱表一起显示。PDF 和 MusicXML 在同一次生成中备妥，由确认后的结果提供下载。
+## 开源组件与团队工作
 
-## 验收样例
+| 组件与验证版本 | 项目中的用途 |
+| --- | --- |
+| [Audiveris 5.11.0](https://github.com/Audiveris/audiveris) | 将截图转为 MusicXML。团队另做[手别文字复核与漏行检查](omr/issue9.md)。 |
+| [PianoPlayer 3.0.2](https://github.com/marcomusy/pianoplayer/tree/6fb0e2114d7b21f75c0be5208172e1243a57323e) | 固定上游提交，保留[原版基线](baseline/original.md)和 [MIT 许可证](fingering/LICENSE-PianoPlayer)，复用键盘位置、手型和动作代价。 |
+| [MuseScore Studio 4.7.8](https://github.com/musescore/MuseScore) | 导出早期参考 PDF，制作测试截图，独立打开可编辑的 MusicXML 复核。 |
+| [Verovio 6.4.1](https://github.com/rism-digital/verovio) 与 [PyMuPDF 2.0](https://github.com/pymupdf/PyMuPDF) | 当前桌面版从已核对的同一份 MusicXML [排版预览并生成 PDF](score_engraving.py)。 |
 
-上传 [反转手别自编截图](docs/acceptance/marked-input.png)，选择第 2–5 小节，依次试用仅右手、仅左手和双手的原版及初学者版。右手应对应下谱表 2、声部 5，左手应对应上谱表 1、声部 1。确认后下载 PDF 与 MusicXML，参照 [自编参考谱](omr/fixtures/issue9/marked-reference.musicxml) 和[手别验收](docs/acceptance/hand-routing.md)逐音核对。其他样例见[桌面验收](docs/acceptance/hands.md)和[双手差异样例](baseline/issue10/README.md)。
+团队在指法搜索中增加了对短时间连续换位的惩罚，优先利用休止换位，标记关键穿指位置，并结合手型和后续旋律调整短句五指手位。相关依据见[双手算法与调用方法](baseline/issue10/README.md)、[短句手位](docs/acceptance/five-position.md)和[候选指法](docs/acceptance/fingering-strategies.md)。团队还实现了手别分配、逐音写回核对、四步界面和本机曲谱库。

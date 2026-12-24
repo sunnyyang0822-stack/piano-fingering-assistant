@@ -1,5 +1,7 @@
 # 手型与指法方案桌面联调
 
+> 本页保留当时版本的验收记录。当前桌面操作请看[演示与验收清单](handover.md)。
+
 本地分支 `codex/strategy-hand-size-integration` 在 PR #12 基线上接入 C 的 `e1d3adc` 和 B 的 `b673e8f`。未修改上游包。
 
 ## 接口与结果管理
