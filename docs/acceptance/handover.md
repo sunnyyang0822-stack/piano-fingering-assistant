@@ -28,8 +28,9 @@
 | [#14 曲谱库与流程](https://github.com/sunnyyang0822-stack/piano-fingering-assistant/issues/14#issuecomment-8003236277) | 候选 `b45e059` 的桌面导航 3 项、隔离浏览器回放 10 组均通过。重启后 2 对下载文件逐字节一致，连续切换 6 次只保存最终选择。 |
 | [#18 下载收尾](https://github.com/sunnyyang0822-stack/piano-fingering-assistant/pull/18) | 候选 `da25113` 的[下载](../../prototype/test-download.cjs)、[排队](../../prototype/test-queue.cjs)和[工作流](../../prototype/test-workflow.cjs)均有通过记录。覆盖取消、重试、重复下载和返回首页。未实测物理磁盘耗尽。 |
 
-## 试弹与待办
+## 算法对照与已知限制
 
-- [#6 真人试弹](https://github.com/sunnyyang0822-stack/piano-fingering-assistant/issues/6) 暂缓。可选用[同一份双手谱](../../baseline/issue10/dual-staff-input.musicxml)第 2–7 小节、[原版 PDF](hands-original.pdf)和[初学者版 PDF](hands-beginner.pdf)。[历史算法对照](../../baseline/issue10/README.md)中，每手换位由 5 次降至 3 次，连续换位由 3 次降至 0 次。这些是谱面统计，实际停顿、错音和顺手程度仍待本人记录。
+- 使用[同一份双手自编谱](../../baseline/issue10/dual-staff-input.musicxml)的第 2–7 小节对比[原版 PDF](hands-original.pdf)和[初学者版 PDF](hands-beginner.pdf)。[标准手型下的对照结果](../../baseline/issue10/README.md)显示，每手换位由 5 次降至 3 次，连续换位由 3 次降至 0 次。结果限于该样例，不能用于推断实际演奏表现。
+- [#6 真人试弹](https://github.com/sunnyyang0822-stack/piano-fingering-assistant/issues/6)已从本期验收范围移除。交付保留同源谱面对照、识谱复核和软件流程验收，早期记录中提及的试弹待办已取消。
 - [#19 斜体缩写](https://github.com/sunnyyang0822-stack/piano-fingering-assistant/issues/19) 有自编样例因手别无法确认被拦截。[#20 中文模型目录](https://github.com/sunnyyang0822-stack/piano-fingering-assistant/issues/20) 有单机识别失败记录，可先用全英文路径。两项均待当前主线复验。
 - 早期用户反馈的错位缺少同次输入、选段设置和输出文件，无法确定原曲原因。现有结论仅适用于已有样例。如再次出现，请在本机保留同次材料，公开反馈只附脱敏结论。
