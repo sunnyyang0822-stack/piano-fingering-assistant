@@ -10,9 +10,11 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile
 
 if __package__:
+    from . import scan_recovery
     from .hand_text import recover_hand_text
     from .page_checks import SHORT_STAFF_OPTION, page_coverage, read_sheet
 else:
+    import scan_recovery
     from hand_text import recover_hand_text
     from page_checks import SHORT_STAFF_OPTION, page_coverage, read_sheet
 
@@ -174,6 +176,32 @@ def recognize(image, output_dir, executable, timeout=120):
                     page_coverage=coverage,
                 )
 
+            retry = scan_recovery.retry_image(raster, score, sheet)
+            if retry is not None:
+                adjusted, gaps = retry
+                retry_path = Path(export_dir) / "restored.png"
+                adjusted.save(retry_path)
+                options = ("-constant", SHORT_STAFF_OPTION) if retried else ()
+                if score.find(".//chord") is not None:
+                    options += scan_recovery.BEAM_OPTIONS
+                _, candidate, new_sheet = transcribe(
+                    executable, retry_path, Path(export_dir) / "stroke-retry",
+                    timeout, log_path, options,
+                )
+                check = page_coverage(raster, new_sheet, candidate.findall("part"))
+                if check["status"] == "mismatch" or (
+                    coverage["status"] == "matched" and check["status"] != "matched"
+                ):
+                    raise RecognitionError(
+                        "STAFF_COVERAGE_MISMATCH", "Retry lost staff coverage.", page_coverage=check,
+                    )
+                try:
+                    scan_recovery.validate_retry(raster, score, candidate, new_sheet, gaps)
+                except scan_recovery.UncertainScan as exc:
+                    raise RecognitionError("SCAN_UNCERTAIN", str(exc)) from exc
+                score, sheet = candidate, new_sheet
+                coverage["stroke_retry"] = check
+
             hand_text = recover_hand_text(raster, sheet, score)
             if hand_text["status"] == "review_required":
                 raise RecognitionError(
@@ -183,7 +211,7 @@ def recognize(image, output_dir, executable, timeout=120):
             parts = score_parts(score)
             destination = job_dir / "recognized.musicxml"
             pending = job_dir / "recognized.tmp"
-            if hand_text["markers"]:
+            if hand_text["markers"] or retry is not None:
                 ElementTree.indent(score, space="  ")
                 ElementTree.ElementTree(score).write(pending, encoding="utf-8", xml_declaration=True)
             else:
